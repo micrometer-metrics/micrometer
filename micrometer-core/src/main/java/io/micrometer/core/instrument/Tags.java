@@ -211,13 +211,16 @@ public final class Tags implements Iterable<Tag> {
      */
     @SuppressWarnings("ReferenceEquality")
     public Tags and(@Nullable Iterable<? extends Tag> tags) {
-        if (tags == null || tags == EMPTY || !tags.iterator().hasNext()) {
+        if (tags == null || tags == EMPTY) {
+            return this;
+        }
+        else if (this.length == 0) {
+            return Tags.of(tags);
+        }
+        else if (!tags.iterator().hasNext()) {
             return this;
         }
 
-        if (this.length == 0) {
-            return Tags.of(tags);
-        }
         return merge(Tags.of(tags));
     }
 

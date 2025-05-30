@@ -235,12 +235,14 @@ public final class KeyValues implements Iterable<KeyValue> {
      */
     @SuppressWarnings("ReferenceEquality")
     public KeyValues and(@Nullable Iterable<? extends KeyValue> keyValues) {
-        if (keyValues == null || keyValues == EMPTY || !keyValues.iterator().hasNext()) {
+        if (keyValues == null || keyValues == EMPTY) {
             return this;
         }
-
-        if (this.length == 0) {
+        else if (this.length == 0) {
             return KeyValues.of(keyValues);
+        }
+        else if (!keyValues.iterator().hasNext()) {
+            return this;
         }
 
         return merge(KeyValues.of(keyValues));
@@ -362,11 +364,14 @@ public final class KeyValues implements Iterable<KeyValue> {
      */
     @SuppressWarnings({ "unchecked", "ReferenceEquality" })
     public static KeyValues of(@Nullable Iterable<? extends KeyValue> keyValues) {
-        if (keyValues == null || keyValues == EMPTY || !keyValues.iterator().hasNext()) {
+        if (keyValues == null || keyValues == EMPTY) {
             return KeyValues.empty();
         }
         else if (keyValues instanceof KeyValues) {
             return (KeyValues) keyValues;
+        }
+        else if (!keyValues.iterator().hasNext()) {
+            return KeyValues.empty();
         }
         else if (keyValues instanceof Collection) {
             Collection<? extends KeyValue> keyValuesCollection = (Collection<? extends KeyValue>) keyValues;
