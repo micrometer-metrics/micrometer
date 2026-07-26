@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.util.Collections.emptyList;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 @EnabledForJreRange(min = JRE.JAVA_24)
 class VirtualThreadMetricsJdk24Tests {
@@ -113,6 +114,31 @@ class VirtualThreadMetricsJdk24Tests {
                 executorService.awaitTermination(100, TimeUnit.MILLISECONDS);
             }
         }
+    }
+
+    @Test
+    void totalLiveThreadsIncludesParkedVirtualThreads() throws InterruptedException {
+        SynchronousQueue<Object> queue = new SynchronousQueue<>();
+        int expectedLiveThreads = 10;
+        for (int i = 0; i < expectedLiveThreads; i++) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    queue.take();
+                }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+        }
+
+        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> {
+            assertThat(registry.get("jvm.threads.virtual.live").tag("scheduling.status", "total").gauge().value())
+                .isGreaterThanOrEqualTo(expectedLiveThreads);
+            assertThat(registry.get("jvm.threads.virtual.live").tag("scheduling.status", "mounted").gauge().value())
+                .isZero();
+            assertThat(registry.get("jvm.threads.virtual.live").tag("scheduling.status", "queued").gauge().value())
+                .isZero();
+        });
     }
 
 }
