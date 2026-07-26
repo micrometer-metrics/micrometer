@@ -30,15 +30,16 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.PlatformManagedObject;
 import java.time.Duration;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static java.util.Collections.emptyList;
 
 /**
  * Metrics instrumentation for Java Virtual Threads.
  * <p>
- * The {@code jvm.threads.virtual.pinned} and {@code jvm.threads.virtual.submit.failed}
- * meters use JDK Flight Recorder events. They are not registered when Flight Recorder is
+ * The pinned timer, submit failure counter and total live gauge use JDK Flight Recorder
+ * events. They are not registered when Flight Recorder is
  * not available, for example in a GraalVM native image that was built without
  * {@code --enable-monitoring=jfr}.
  *
@@ -62,7 +63,7 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
 
     private static final String QUEUED_THREADS_DESCRIPTION = "Approximate current number of virtual threads that are unfinished and queued waiting to be scheduled";
 
-    private static final String TOTAL_THREADS_DESCRIPTION = "Current number of virtual threads that have started but not yet terminated";
+    private static final String TOTAL_THREADS_DESCRIPTION = "Approximate number of virtual threads started after this binder began JFR recording that have not yet terminated";
 
     private static final String METER_NAME_PREFIX = "jvm.threads.virtual.";
 
@@ -70,7 +71,7 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
 
     private final Iterable<Tag> tags;
 
-    private final AtomicLong liveVirtualThreadCount = new AtomicLong();
+    private final Set<Long> liveVirtualThreadIds = ConcurrentHashMap.newKeySet();
 
     public VirtualThreadMetrics() {
         this(new RecordingConfig(), emptyList());
@@ -90,8 +91,8 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
     }
 
     private VirtualThreadMetrics(RecordingConfig config, Iterable<Tag> tags, boolean flightRecorderAvailable) {
-        this.recordingStream = flightRecorderAvailable ? createRecordingStream(config) : null;
         this.tags = tags;
+        this.recordingStream = flightRecorderAvailable ? createRecordingStream(config) : null;
     }
 
     @Override
@@ -121,11 +122,7 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
     }
 
     private void bindLiveVirtualThreadCount(MeterRegistry registry) {
-        liveVirtualThreadCount.set(countLiveVirtualThreads());
-        recordingStream.onEvent(START_EVENT, event -> liveVirtualThreadCount.incrementAndGet());
-        recordingStream.onEvent(END_EVENT, event -> liveVirtualThreadCount.decrementAndGet());
-
-        Gauge.builder(METER_NAME_PREFIX + "live", liveVirtualThreadCount, AtomicLong::doubleValue)
+        Gauge.builder(METER_NAME_PREFIX + "live", liveVirtualThreadIds, Set::size)
             .tags(tags)
             .tag("scheduling.status", "total")
             .baseUnit(BaseUnits.THREADS)
@@ -193,19 +190,19 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
         recordingStream.enable(END_EVENT);
         recordingStream.setMaxAge(config.maxAge);
         recordingStream.setMaxSize(config.maxSizeBytes);
+        // A thread started before recording can emit an end without a matching start.
+        recordingStream.onEvent(START_EVENT, event -> liveVirtualThreadIds.add(event.getLong("javaThreadId")));
+        recordingStream.onEvent(END_EVENT, event -> liveVirtualThreadIds.remove(event.getLong("javaThreadId")));
         recordingStream.startAsync();
 
         return recordingStream;
-    }
-
-    private static long countLiveVirtualThreads() {
-        return Thread.getAllStackTraces().keySet().stream().filter(Thread::isVirtual).count();
     }
 
     @Override
     public void close() {
         if (recordingStream != null) {
             recordingStream.close();
+            liveVirtualThreadIds.clear();
         }
     }
 
