@@ -257,6 +257,11 @@ public final class KeyValues implements Iterable<KeyValue> {
 
         private int currentIndex = 0;
 
+        // A private constructor would need a synthetic overload in Java 8 bytecode.
+        // HotSpot can reject inlining while that overload's parameter type is unloaded.
+        ArrayIterator() {
+        }
+
         @Override
         public boolean hasNext() {
             return currentIndex < length;
