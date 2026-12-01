@@ -24,7 +24,7 @@ import java.lang.annotation.RetentionPolicy;
 @Retention(RetentionPolicy.RUNTIME)
 @ParameterizedTest
 @DisabledIfSystemProperty(named = "java.vm.name", matches = AllocationTest.JAVA_VM_NAME_J9_REGEX,
-        disabledReason = "Sun ThreadMXBean with allocation counter not available")
+        disabledReason = "OpenJ9's allocation counter can miss individual allocations in thread-local buffers")
 public @interface AllocationTest {
 
     // Should match "Eclipse OpenJ9 VM" and "IBM J9 VM"
