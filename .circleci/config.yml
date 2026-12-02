@@ -7,21 +7,21 @@ executors:
       GRADLE_OPTS: '-Dorg.gradle.workers.max=2'
     resource_class: medium+
     docker:
-      - image: cimg/openjdk:25.0.4
+      - image: cimg/openjdk:25.0.5
   jdk21-executor:
     working_directory: ~/micrometer
     environment:
       GRADLE_OPTS: '-Dorg.gradle.workers.max=2'
     resource_class: medium+
     docker:
-      - image: cimg/openjdk:21.0.12
+      - image: cimg/openjdk:21.0.13
   jdk17-executor:
     working_directory: ~/micrometer
     environment:
       GRADLE_OPTS: '-Dorg.gradle.workers.max=2'
     resource_class: medium+
     docker:
-      - image: cimg/openjdk:17.0.20
+      - image: cimg/openjdk:17.0.21
   # JCStress spawns multiple test JVMs; use larger instance to avoid daemon OOM
   concurrency-tests-executor:
     working_directory: ~/micrometer
@@ -29,7 +29,7 @@ executors:
       GRADLE_OPTS: '-Dorg.gradle.workers.max=2'
     resource_class: large
     docker:
-      - image: cimg/openjdk:25.0.4
+      - image: cimg/openjdk:25.0.5
   machine-executor:
     working_directory: ~/micrometer
     machine:
@@ -83,11 +83,11 @@ commands:
           path: ~/micrometer/test-results/
 
 jobs:
-  build-jdk26:
+  build-jdk27:
     executor: jdk25-executor
     steps:
       - gradlew-build:
-          toolchainVersion: '26'
+          toolchainVersion: '27'
 
   build-jdk25:
     executor: jdk25-executor
@@ -142,6 +142,6 @@ workflows:
       - build-jdk17
       - build-jdk21
       - build-jdk25
-      - build-jdk26
+      - build-jdk27
       - concurrency-tests
       - docker-tests

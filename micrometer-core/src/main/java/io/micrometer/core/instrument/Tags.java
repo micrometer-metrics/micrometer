@@ -211,13 +211,16 @@ public final class Tags implements Iterable<Tag> {
      */
     @SuppressWarnings("ReferenceEquality")
     public Tags and(@Nullable Iterable<? extends Tag> tags) {
-        if (tags == null || tags == EMPTY || !tags.iterator().hasNext()) {
+        if (tags == null || tags == EMPTY) {
+            return this;
+        }
+        else if (this.length == 0) {
+            return Tags.of(tags);
+        }
+        else if (!tags.iterator().hasNext()) {
             return this;
         }
 
-        if (this.length == 0) {
-            return Tags.of(tags);
-        }
         return merge(Tags.of(tags));
     }
 
@@ -238,6 +241,11 @@ public final class Tags implements Iterable<Tag> {
     private class ArrayIterator implements Iterator<Tag> {
 
         private int currentIndex = 0;
+
+        // A private constructor would need a synthetic overload in Java 8 bytecode.
+        // HotSpot can reject inlining while that overload's parameter type is unloaded.
+        ArrayIterator() {
+        }
 
         @Override
         public boolean hasNext() {
@@ -330,11 +338,14 @@ public final class Tags implements Iterable<Tag> {
      */
     @SuppressWarnings("ReferenceEquality")
     public static Tags of(@Nullable Iterable<? extends Tag> tags) {
-        if (tags == null || tags == EMPTY || !tags.iterator().hasNext()) {
+        if (tags == null || tags == EMPTY) {
             return Tags.empty();
         }
         else if (tags instanceof Tags) {
             return (Tags) tags;
+        }
+        else if (!tags.iterator().hasNext()) {
+            return Tags.empty();
         }
         else if (tags instanceof Collection) {
             Collection<? extends Tag> tagsCollection = (Collection<? extends Tag>) tags;
