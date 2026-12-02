@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -109,6 +110,35 @@ class KafkaMetricsTest {
         kafkaMetrics.close();
         assertThat(registry.getMeters()).isEmpty();
         assertThat(customScheduler.isShutdown()).isFalse();
+
+        customScheduler.shutdownNow();
+        assertThat(customScheduler.isShutdown()).isTrue();
+    }
+
+    @Issue("#8232")
+    @Test
+    void closeShouldCancelRefreshTaskWhenSchedulerIsExternallyManaged() {
+        // Given
+        AtomicInteger supplierCalls = new AtomicInteger();
+        Map<MetricName, Metric> kafkaMetricMap = new HashMap<>();
+        Supplier<Map<MetricName, ? extends Metric>> supplier = () -> {
+            supplierCalls.incrementAndGet();
+            return kafkaMetricMap;
+        };
+        ScheduledExecutorService customScheduler = Executors.newScheduledThreadPool(1);
+        kafkaMetrics = new KafkaMetrics(supplier, Tags.empty(), customScheduler, Duration.ofMillis(100));
+        MeterRegistry registry = new SimpleMeterRegistry();
+
+        kafkaMetrics.bindTo(registry);
+        await().untilAsserted(() -> assertThat(supplierCalls.get()).isGreaterThan(1));
+
+        // When
+        kafkaMetrics.close();
+        assertThat(customScheduler.isShutdown()).isFalse();
+        int callsAfterClose = supplierCalls.get();
+
+        // Then the refresh task no longer runs, even though the scheduler stays alive
+        await().during(Duration.ofMillis(500)).until(() -> supplierCalls.get() == callsAfterClose);
 
         customScheduler.shutdownNow();
         assertThat(customScheduler.isShutdown()).isTrue();

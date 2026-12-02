@@ -33,6 +33,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -46,8 +47,8 @@ import static java.util.Collections.emptyList;
  * Kafka metrics binder.
  * <p>
  * Note: the {@link #close()} method should be called when the application shuts down to
- * shut down the internal metrics-refresh scheduler (when not externally managed) and to
- * remove the meters this binder registered.
+ * cancel the metrics-refresh task, shut down the internal metrics-refresh scheduler (when not
+ * externally managed), and to remove the meters this binder registered.
  *
  * @author Jorge Quilcate
  * @see <a href="https://docs.confluent.io/current/kafka/monitoring.html">Kafka monitoring
@@ -100,6 +101,8 @@ class KafkaMetrics implements MeterBinder, AutoCloseable {
 
     private final Duration refreshInterval;
 
+    private volatile @Nullable ScheduledFuture<?> refreshTask;
+
     private @Nullable Iterable<Tag> commonTags;
 
     /**
@@ -141,14 +144,13 @@ class KafkaMetrics implements MeterBinder, AutoCloseable {
     }
 
     @Override
-    @SuppressWarnings("FutureReturnValueIgnored")
     public void bindTo(MeterRegistry registry) {
         this.registry = registry;
 
         commonTags = getCommonTags(registry);
         prepareToBindMetrics(registry);
         checkAndBindMetrics(registry);
-        scheduler.scheduleAtFixedRate(() -> checkAndBindMetrics(registry), refreshInterval.toMillis(),
+        refreshTask = scheduler.scheduleAtFixedRate(() -> checkAndBindMetrics(registry), refreshInterval.toMillis(),
                 refreshInterval.toMillis(), TimeUnit.MILLISECONDS);
     }
 
@@ -364,6 +366,10 @@ class KafkaMetrics implements MeterBinder, AutoCloseable {
 
     @Override
     public void close() {
+        if (refreshTask != null) {
+            refreshTask.cancel(false);
+        }
+
         if (!schedulerExternallyManaged) {
             this.scheduler.shutdownNow();
         }
