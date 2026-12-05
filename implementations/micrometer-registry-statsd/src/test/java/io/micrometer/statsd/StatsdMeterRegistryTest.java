@@ -635,6 +635,31 @@ class StatsdMeterRegistryTest {
         registry.close();
     }
 
+    @Test
+    @Issue("#8278")
+    void closeWhenAlreadyClosedDoesNotPoll() {
+        StatsdConfig config = new StatsdConfig() {
+            @Override
+            public @Nullable String get(String key) {
+                return null;
+            }
+
+            @Override
+            public Duration pollingFrequency() {
+                return Duration.ofHours(1);
+            }
+        };
+        StatsdMeterRegistry registry = StatsdMeterRegistry.builder(config).clock(clock).lineSink(line -> {
+        }).build();
+        AtomicInteger reads = new AtomicInteger();
+        Gauge.builder("test.gauge", reads, AtomicInteger::incrementAndGet).register(registry);
+
+        registry.close();
+        registry.close();
+
+        assertThat(reads).hasValue(1);
+    }
+
     @SuppressWarnings("deprecation")
     private UnicastProcessor<String> lineProcessor() {
         return UnicastProcessor.create(Queues.<String>unboundedMultiproducer().get());
