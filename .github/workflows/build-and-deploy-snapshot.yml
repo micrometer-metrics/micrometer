@@ -137,6 +137,10 @@ jobs:
         with:
           java-version: 26
           develocity-access-key: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
+          maven-central-mirror-url: ${{ vars.COMMERCIAL_MAVEN_CENTRAL_MIRROR_URL }}
+          gradle-plugin-portal-mirror-url: ${{ vars.COMMERCIAL_GRADLE_PLUGIN_PORTAL_MIRROR_URL }}
+          mirror-username: ${{ secrets.COMMERCIAL_ARTIFACTORY_USERNAME }}
+          mirror-password: ${{ secrets.COMMERCIAL_ARTIFACTORY_PASSWORD }}
       - name: Build
         shell: bash
         run: ./gradlew build -PtoolchainVersion=26
