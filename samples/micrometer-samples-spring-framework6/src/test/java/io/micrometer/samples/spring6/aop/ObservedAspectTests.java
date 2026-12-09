@@ -23,6 +23,7 @@ import io.micrometer.context.ContextSnapshot;
 import io.micrometer.context.ContextSnapshotFactory;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationConvention;
+import io.micrometer.observation.ObservationHandler;
 import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.observation.ObservationTextPublisher;
 import io.micrometer.observation.annotation.Observed;
@@ -44,12 +45,24 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
@@ -405,6 +418,556 @@ class ObservedAspectTests {
             .hasLowCardinalityKeyValue("class", ObservedClassLevelAnnotatedService.class.getName())
             .hasLowCardinalityKeyValue("method", "asyncNull")
             .doesNotHaveError();
+    }
+
+    /**
+     * Scenarios for methods that return a {@link CompletionStage}. The returned stage is
+     * what the caller holds, so completing or cancelling it must be reflected in the
+     * stage the observed method returned, and the {@link Observation} must be stopped
+     * exactly once, as soon as the stage the method returned is done.
+     */
+    @Nested
+    class CompletionStageTests {
+
+        private final StopCountingHandler stopCounter = new StopCountingHandler();
+
+        private ObservedService service;
+
+        private ObservedClassLevelAnnotatedService classLevelService;
+
+        @BeforeEach
+        void setUp() {
+            registry.observationConfig().observationHandler(stopCounter);
+
+            AspectJProxyFactory pf = new AspectJProxyFactory(new ObservedService());
+            pf.addAspect(new ObservedAspect(registry));
+            service = pf.getProxy();
+
+            AspectJProxyFactory classLevelPf = new AspectJProxyFactory(new ObservedClassLevelAnnotatedService());
+            classLevelPf.addAspect(new ObservedAspect(registry));
+            classLevelService = classLevelPf.getProxy();
+        }
+
+        // ---- Behavior that must not change: how the observation follows the stage
+        // the observed method returned ----
+
+        @Test
+        void observationIsStoppedWhenSourceCompletes() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            assertThat(stopCounter.totalStops()).isZero();
+
+            source.complete("result");
+
+            assertThat(observed).isCompletedWithValue("result");
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasNameEqualTo("test.async.passthrough")
+                .hasBeenStopped()
+                .doesNotHaveError();
+        }
+
+        @Test
+        void observationIsStoppedWithErrorWhenSourceFails() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            RuntimeException simulated = new RuntimeException("simulated");
+
+            source.completeExceptionally(simulated);
+
+            assertThat(observed).isCompletedExceptionally();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isSameAs(simulated);
+        }
+
+        @Test
+        void observationIsStoppedWithErrorWhenSourceIsCancelled() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+
+            assertThat(source.cancel(true)).isTrue();
+
+            assertThat(observed).isCompletedExceptionally();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isInstanceOf(CancellationException.class);
+        }
+
+        @Test
+        void observationIsStoppedBeforeCallbacksOnReturnedStageRunWhenSourceCompletes() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            // e.g. slow post-processing that must not be part of the observed duration
+            AtomicInteger stopsSeenByCallback = new AtomicInteger(-1);
+            CompletableFuture<Void> downstream = observed
+                .thenAccept(result -> stopsSeenByCallback.set(stopCounter.totalStops()));
+
+            source.complete("result");
+
+            assertThat(downstream).succeedsWithin(Duration.ofSeconds(1));
+            assertThat(stopsSeenByCallback).hasValue(1);
+        }
+
+        @Test
+        void observationIsStoppedBeforeCallbacksOnReturnedStageRunWhenSourceFails() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            AtomicInteger stopsSeenByCallback = new AtomicInteger(-1);
+            CompletableFuture<String> downstream = observed.exceptionally(error -> {
+                stopsSeenByCallback.set(stopCounter.totalStops());
+                return "recovered";
+            });
+
+            source.completeExceptionally(new RuntimeException("simulated"));
+
+            assertThat(downstream).succeedsWithin(Duration.ofSeconds(1)).isEqualTo("recovered");
+            assertThat(stopsSeenByCallback).hasValue(1);
+        }
+
+        @Test
+        void observationIsStoppedBeforeCallbacksOnReturnedStageRunWhenSourceIsAlreadyDone() {
+            CompletableFuture<String> observed = service.passThrough(CompletableFuture.completedFuture("result"));
+            AtomicInteger stopsSeenByCallback = new AtomicInteger(-1);
+
+            observed.thenAccept(result -> stopsSeenByCallback.set(stopCounter.totalStops()));
+
+            assertThat(stopsSeenByCallback).hasValue(1);
+        }
+
+        @Test
+        void alreadyCompletedSourceIsObservedBeforeMethodReturns() {
+            CompletableFuture<String> observed = service.passThrough(CompletableFuture.completedFuture("result"));
+
+            assertThat(observed).isCompletedWithValue("result");
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .doesNotHaveError();
+        }
+
+        @Test
+        void alreadyFailedSourceIsObservedBeforeMethodReturns() {
+            RuntimeException simulated = new RuntimeException("simulated");
+
+            CompletableFuture<String> observed = service.passThrough(CompletableFuture.failedFuture(simulated));
+
+            assertThat(observed).isCompletedExceptionally();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isSameAs(simulated);
+        }
+
+        @Test
+        void alreadyCancelledSourceIsObservedBeforeMethodReturns() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            source.cancel(true);
+
+            CompletableFuture<String> observed = service.passThrough(source);
+
+            assertThat(observed).isCompletedExceptionally();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isInstanceOf(CancellationException.class);
+        }
+
+        @Test
+        void exceptionThrownSynchronouslyByMethodReturningStageIsObservedOnce() {
+            assertThatThrownBy(() -> service.failFast()).isInstanceOf(RuntimeException.class).hasMessage("simulated");
+
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("simulated");
+        }
+
+        @Test
+        void returnedStageCompletesExceptionallyWithCancellationWhenSourceIsCancelled() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+
+            source.cancel(true);
+
+            assertThat(observed).isCompletedExceptionally();
+            assertThat(observed).failsWithin(Duration.ZERO)
+                .withThrowableOfType(ExecutionException.class)
+                .withCauseInstanceOf(CancellationException.class);
+        }
+
+        @Test
+        void returnedStageKeepsWrappingFailureOfSourceInCompletionException() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            RuntimeException simulated = new RuntimeException("simulated");
+            AtomicReference<@Nullable Throwable> seenByCaller = new AtomicReference<>();
+            observed.exceptionally(error -> {
+                seenByCaller.set(error);
+                return "recovered";
+            });
+
+            source.completeExceptionally(simulated);
+
+            // same as a stage derived with whenComplete, i.e. what callers get today
+            assertThat(seenByCaller.get()).isInstanceOf(CompletionException.class).hasCause(simulated);
+        }
+
+        @Test
+        void cancellingDownstreamStageDoesNotCancelSourceOrStopObservation() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+
+            // standard CompletableFuture semantics: dependents do not cancel upstream
+            CompletableFuture<Integer> downstream = observed.thenApply(String::length);
+            downstream.cancel(true);
+
+            assertThat(source).isNotDone();
+            assertThat(stopCounter.totalStops()).isZero();
+
+            source.complete("result");
+
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .doesNotHaveError();
+        }
+
+        // ---- Completing or cancelling the returned stage must reach the source ----
+
+        @Test
+        void cancellingReturnedStageCancelsSourceAndStopsObservation() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            // the service reacting to cancellation, e.g. to release resources
+            AtomicReference<@Nullable Throwable> sourceCallbackError = new AtomicReference<>();
+            source.whenComplete((result, error) -> sourceCallbackError.set(error));
+            CompletableFuture<String> observed = service.passThrough(source);
+
+            assertThat(observed.cancel(true)).isTrue();
+
+            assertThat(observed).isCancelled();
+            assertThat(source).isCancelled();
+            assertThat(sourceCallbackError.get()).isInstanceOf(CancellationException.class);
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasNameEqualTo("test.async.passthrough")
+                .hasBeenStopped()
+                .thenError()
+                .isInstanceOf(CancellationException.class);
+        }
+
+        @Test
+        void cancellingReturnedStageWithoutInterruptCancelsSourceAndStopsObservation() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+
+            assertThat(observed.cancel(false)).isTrue();
+
+            assertThat(source).isCancelled();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isInstanceOf(CancellationException.class);
+        }
+
+        @Test
+        void completingReturnedStageCompletesSourceAndStopsObservation() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            AtomicReference<@Nullable String> sourceCallbackResult = new AtomicReference<>();
+            AtomicReference<@Nullable Throwable> sourceCallbackError = new AtomicReference<>();
+            source.whenComplete((result, error) -> {
+                sourceCallbackResult.set(result);
+                sourceCallbackError.set(error);
+            });
+            CompletableFuture<String> observed = service.passThrough(source);
+
+            assertThat(observed.complete("from caller")).isTrue();
+
+            assertThat(source).isCompletedWithValue("from caller");
+            assertThat(sourceCallbackResult.get()).isEqualTo("from caller");
+            assertThat(sourceCallbackError.get()).isNull();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .doesNotHaveError();
+        }
+
+        @Test
+        void completingReturnedStageExceptionallyFailsSourceAndStopsObservation() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            AtomicReference<@Nullable Throwable> sourceCallbackError = new AtomicReference<>();
+            source.whenComplete((result, error) -> sourceCallbackError.set(error));
+            CompletableFuture<String> observed = service.passThrough(source);
+            RuntimeException simulated = new RuntimeException("simulated");
+
+            assertThat(observed.completeExceptionally(simulated)).isTrue();
+
+            assertThat(sourceCallbackError.get()).isSameAs(simulated);
+            assertThat(source).isCompletedExceptionally();
+            assertThat(source).failsWithin(Duration.ZERO)
+                .withThrowableOfType(ExecutionException.class)
+                .withCause(simulated);
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isSameAs(simulated);
+        }
+
+        @Test
+        void cancellingReturnedStageCancelsSourceForClassLevelAnnotation() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = classLevelService.passThrough(source);
+
+            assertThat(observed.cancel(true)).isTrue();
+
+            assertThat(source).isCancelled();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasNameEqualTo("test.class")
+                .hasBeenStopped()
+                .thenError()
+                .isInstanceOf(CancellationException.class);
+        }
+
+        @Test
+        void completingReturnedStageCompletesSourceForClassLevelAnnotation() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = classLevelService.passThrough(source);
+
+            assertThat(observed.complete("from caller")).isTrue();
+
+            assertThat(source).isCompletedWithValue("from caller");
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasNameEqualTo("test.class")
+                .hasBeenStopped()
+                .doesNotHaveError();
+        }
+
+        @Test
+        void cancellationOnAnotherThreadStopsObservationWithoutLeakingToCallerThread() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            // the caller of the observed method must not have the observation current
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation();
+
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                CompletableFuture<Boolean> cancelled = CompletableFuture.supplyAsync(() -> observed.cancel(true),
+                        executor);
+                assertThat(cancelled).succeedsWithin(Duration.ofSeconds(1)).isEqualTo(true);
+            }
+            finally {
+                executor.shutdownNow();
+            }
+
+            assertThat(source).isCancelled();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation();
+        }
+
+        // ---- The observation is stopped exactly once, whichever side finishes first
+        // ----
+
+        @Test
+        void completingSourceAfterReturnedStageWasCancelledDoesNotStopObservationAgain() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            observed.cancel(true);
+
+            // already done because the cancellation reached the source
+            assertThat(source.complete("too late")).isFalse();
+
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+        }
+
+        @Test
+        void cancellingReturnedStageAfterSourceCompletedHasNoEffect() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            source.complete("result");
+
+            assertThat(observed.cancel(true)).isFalse();
+
+            assertThat(observed).isCompletedWithValue("result");
+            assertThat(source).isCompletedWithValue("result");
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).hasSingleObservationThat().hasBeenStopped().doesNotHaveError();
+        }
+
+        @Test
+        void cancellingReturnedStageAfterSourceFailedHasNoEffect() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            RuntimeException simulated = new RuntimeException("simulated");
+            source.completeExceptionally(simulated);
+
+            assertThat(observed.cancel(true)).isFalse();
+
+            assertThat(observed).isCompletedExceptionally().isNotCancelled();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).hasSingleObservationThat().hasBeenStopped().thenError().isSameAs(simulated);
+        }
+
+        @Test
+        void cancelRacingWithCompletionStopsEachObservationExactlyOnce() throws Exception {
+            raceCancelOfReturnedStageAgainst(source -> source.complete("result"));
+        }
+
+        @Test
+        void cancelRacingWithFailureStopsEachObservationExactlyOnce() throws Exception {
+            raceCancelOfReturnedStageAgainst(source -> source.completeExceptionally(new RuntimeException("simulated")));
+        }
+
+        @Test
+        void cancelRacingWithCancellationOfSourceStopsEachObservationExactlyOnce() throws Exception {
+            raceCancelOfReturnedStageAgainst(source -> source.cancel(true));
+        }
+
+        /**
+         * Cancels the stage returned by the observed method on one thread while another
+         * thread finishes the source stage, many times over, and verifies every
+         * observation was stopped exactly once no matter which side won.
+         */
+        private void raceCancelOfReturnedStageAgainst(Function<CompletableFuture<String>, Boolean> sourceAction)
+                throws Exception {
+            int iterations = 1_000;
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                for (int i = 0; i < iterations; i++) {
+                    CompletableFuture<String> source = new CompletableFuture<>();
+                    CompletableFuture<String> observed = service.passThrough(source);
+                    CyclicBarrier barrier = new CyclicBarrier(2);
+
+                    Future<Boolean> canceller = executor.submit(() -> {
+                        barrier.await();
+                        return observed.cancel(true);
+                    });
+                    Future<Boolean> finisher = executor.submit(() -> {
+                        barrier.await();
+                        return sourceAction.apply(source);
+                    });
+                    canceller.get(5, TimeUnit.SECONDS);
+                    finisher.get(5, TimeUnit.SECONDS);
+
+                    assertThat(source).isDone();
+                    assertThat(observed).isDone();
+                }
+            }
+            finally {
+                executor.shutdownNow();
+            }
+
+            assertThat(stopCounter.stopCounts()).hasSize(iterations).containsOnly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation();
+        }
+
+        // ---- CompletionStage implementations that are not a CompletableFuture ----
+
+        @Test
+        void stageWithoutToCompletableFutureSupportIsObservedWhenItCompletes() {
+            CompletableFuture<String> delegate = new CompletableFuture<>();
+            CompletionStage<String> observed = service.passThroughStage(new NoToCompletableFutureStage<>(delegate));
+
+            delegate.complete("result");
+
+            assertThat(observed.toCompletableFuture()).isCompletedWithValue("result");
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .doesNotHaveError();
+        }
+
+        @Test
+        void stageWithoutToCompletableFutureSupportIsObservedWhenItFails() {
+            CompletableFuture<String> delegate = new CompletableFuture<>();
+            CompletionStage<String> observed = service.passThroughStage(new NoToCompletableFutureStage<>(delegate));
+            RuntimeException simulated = new RuntimeException("simulated");
+
+            delegate.completeExceptionally(simulated);
+
+            assertThat(observed.toCompletableFuture()).isCompletedExceptionally();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .isSameAs(simulated);
+        }
+
+        @Test
+        void cancellingReturnedStageWhoseSourceCannotBeCancelledStillObservesExactlyOnce() {
+            CompletableFuture<String> delegate = new CompletableFuture<>();
+            CompletionStage<String> observed = service.passThroughStage(new NoToCompletableFutureStage<>(delegate));
+
+            // the source cannot be reached through the returned stage; this must not
+            // fail or break the observation
+            assertThatCode(() -> observed.toCompletableFuture().cancel(true)).doesNotThrowAnyException();
+            delegate.complete("result");
+
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped();
+        }
+
+        @Test
+        void minimalCompletionStageIsObservedWhenItCompletes() {
+            CompletableFuture<String> delegate = new CompletableFuture<>();
+            CompletionStage<String> observed = service.passThroughStage(delegate.minimalCompletionStage());
+
+            delegate.complete("result");
+
+            assertThat(observed.toCompletableFuture()).isCompletedWithValue("result");
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .doesNotHaveError();
+        }
+
+        @Test
+        void minimalCompletionStageIsObservedWhenItFails() {
+            CompletableFuture<String> delegate = new CompletableFuture<>();
+            CompletionStage<String> observed = service.passThroughStage(delegate.minimalCompletionStage());
+            RuntimeException simulated = new RuntimeException("simulated");
+
+            delegate.completeExceptionally(simulated);
+
+            assertThat(observed.toCompletableFuture()).isCompletedExceptionally();
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
+                .hasSingleObservationThat()
+                .hasBeenStopped()
+                .thenError()
+                .hasCause(simulated);
+        }
+
     }
 
     @Nested
@@ -1302,6 +1865,21 @@ class ObservedAspectTests {
             return supplyAsync(fakeAsyncTask, singleThreadExecutor);
         }
 
+        @Observed(name = "test.async.passthrough")
+        CompletableFuture<String> passThrough(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Observed(name = "test.async.passthrough")
+        CompletionStage<String> passThroughStage(CompletionStage<String> stage) {
+            return stage;
+        }
+
+        @Observed(name = "test.async.failfast")
+        CompletableFuture<String> failFast() {
+            throw new RuntimeException("simulated");
+        }
+
         @Observed(name = "test.supply")
         <T> T supply(Supplier<T> supplier) {
             System.out.println("supply");
@@ -1376,6 +1954,265 @@ class ObservedAspectTests {
 
         CompletableFuture<String> asyncNull() {
             return null;
+        }
+
+        CompletableFuture<String> passThrough(CompletableFuture<String> future) {
+            return future;
+        }
+
+    }
+
+    /**
+     * Counts how many times each observation was stopped.
+     */
+    static class StopCountingHandler implements ObservationHandler<Observation.Context> {
+
+        private final Map<Observation.Context, AtomicInteger> stops = Collections
+            .synchronizedMap(new IdentityHashMap<>());
+
+        @Override
+        public void onStart(Observation.Context context) {
+            stops.computeIfAbsent(context, key -> new AtomicInteger());
+        }
+
+        @Override
+        public void onStop(Observation.Context context) {
+            stops.computeIfAbsent(context, key -> new AtomicInteger()).incrementAndGet();
+        }
+
+        @Override
+        public boolean supportsContext(Observation.Context context) {
+            return true;
+        }
+
+        int totalStops() {
+            return stopCounts().stream().mapToInt(Integer::intValue).sum();
+        }
+
+        /**
+         * Number of stops for each observation that was started.
+         */
+        List<Integer> stopCounts() {
+            synchronized (stops) {
+                List<Integer> counts = new ArrayList<>();
+                stops.values().forEach(count -> counts.add(count.get()));
+                return counts;
+            }
+        }
+
+    }
+
+    /**
+     * A {@link CompletionStage} that, as the interface permits, does not support
+     * {@link #toCompletableFuture()}. All other operations are delegated.
+     */
+    static class NoToCompletableFutureStage<T> implements CompletionStage<T> {
+
+        private final CompletionStage<T> delegate;
+
+        NoToCompletableFutureStage(CompletionStage<T> delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public CompletableFuture<T> toCompletableFuture() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenApply(Function<? super T, ? extends U> fn) {
+            return delegate.thenApply(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenApplyAsync(Function<? super T, ? extends U> fn) {
+            return delegate.thenApplyAsync(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenApplyAsync(Function<? super T, ? extends U> fn, Executor executor) {
+            return delegate.thenApplyAsync(fn, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> thenAccept(Consumer<? super T> action) {
+            return delegate.thenAccept(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenAcceptAsync(Consumer<? super T> action) {
+            return delegate.thenAcceptAsync(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenAcceptAsync(Consumer<? super T> action, Executor executor) {
+            return delegate.thenAcceptAsync(action, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> thenRun(Runnable action) {
+            return delegate.thenRun(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenRunAsync(Runnable action) {
+            return delegate.thenRunAsync(action);
+        }
+
+        @Override
+        public CompletionStage<Void> thenRunAsync(Runnable action, Executor executor) {
+            return delegate.thenRunAsync(action, executor);
+        }
+
+        @Override
+        public <U, V> CompletionStage<V> thenCombine(CompletionStage<? extends U> other,
+                BiFunction<? super T, ? super U, ? extends V> fn) {
+            return delegate.thenCombine(other, fn);
+        }
+
+        @Override
+        public <U, V> CompletionStage<V> thenCombineAsync(CompletionStage<? extends U> other,
+                BiFunction<? super T, ? super U, ? extends V> fn) {
+            return delegate.thenCombineAsync(other, fn);
+        }
+
+        @Override
+        public <U, V> CompletionStage<V> thenCombineAsync(CompletionStage<? extends U> other,
+                BiFunction<? super T, ? super U, ? extends V> fn, Executor executor) {
+            return delegate.thenCombineAsync(other, fn, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<Void> thenAcceptBoth(CompletionStage<? extends U> other,
+                BiConsumer<? super T, ? super U> action) {
+            return delegate.thenAcceptBoth(other, action);
+        }
+
+        @Override
+        public <U> CompletionStage<Void> thenAcceptBothAsync(CompletionStage<? extends U> other,
+                BiConsumer<? super T, ? super U> action) {
+            return delegate.thenAcceptBothAsync(other, action);
+        }
+
+        @Override
+        public <U> CompletionStage<Void> thenAcceptBothAsync(CompletionStage<? extends U> other,
+                BiConsumer<? super T, ? super U> action, Executor executor) {
+            return delegate.thenAcceptBothAsync(other, action, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterBoth(CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterBoth(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterBothAsync(CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterBothAsync(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterBothAsync(CompletionStage<?> other, Runnable action, Executor executor) {
+            return delegate.runAfterBothAsync(other, action, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<U> applyToEither(CompletionStage<? extends T> other, Function<? super T, U> fn) {
+            return delegate.applyToEither(other, fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> applyToEitherAsync(CompletionStage<? extends T> other,
+                Function<? super T, U> fn) {
+            return delegate.applyToEitherAsync(other, fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> applyToEitherAsync(CompletionStage<? extends T> other, Function<? super T, U> fn,
+                Executor executor) {
+            return delegate.applyToEitherAsync(other, fn, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> acceptEither(CompletionStage<? extends T> other, Consumer<? super T> action) {
+            return delegate.acceptEither(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> acceptEitherAsync(CompletionStage<? extends T> other, Consumer<? super T> action) {
+            return delegate.acceptEitherAsync(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> acceptEitherAsync(CompletionStage<? extends T> other, Consumer<? super T> action,
+                Executor executor) {
+            return delegate.acceptEitherAsync(other, action, executor);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterEither(CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterEither(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterEitherAsync(CompletionStage<?> other, Runnable action) {
+            return delegate.runAfterEitherAsync(other, action);
+        }
+
+        @Override
+        public CompletionStage<Void> runAfterEitherAsync(CompletionStage<?> other, Runnable action, Executor executor) {
+            return delegate.runAfterEitherAsync(other, action, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenCompose(Function<? super T, ? extends CompletionStage<U>> fn) {
+            return delegate.thenCompose(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenComposeAsync(Function<? super T, ? extends CompletionStage<U>> fn) {
+            return delegate.thenComposeAsync(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> thenComposeAsync(Function<? super T, ? extends CompletionStage<U>> fn,
+                Executor executor) {
+            return delegate.thenComposeAsync(fn, executor);
+        }
+
+        @Override
+        public <U> CompletionStage<U> handle(BiFunction<? super T, Throwable, ? extends U> fn) {
+            return delegate.handle(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> handleAsync(BiFunction<? super T, Throwable, ? extends U> fn) {
+            return delegate.handleAsync(fn);
+        }
+
+        @Override
+        public <U> CompletionStage<U> handleAsync(BiFunction<? super T, Throwable, ? extends U> fn, Executor executor) {
+            return delegate.handleAsync(fn, executor);
+        }
+
+        @Override
+        public CompletionStage<T> whenComplete(BiConsumer<? super T, ? super Throwable> action) {
+            return delegate.whenComplete(action);
+        }
+
+        @Override
+        public CompletionStage<T> whenCompleteAsync(BiConsumer<? super T, ? super Throwable> action) {
+            return delegate.whenCompleteAsync(action);
+        }
+
+        @Override
+        public CompletionStage<T> whenCompleteAsync(BiConsumer<? super T, ? super Throwable> action,
+                Executor executor) {
+            return delegate.whenCompleteAsync(action, executor);
+        }
+
+        @Override
+        public CompletionStage<T> exceptionally(Function<Throwable, ? extends T> fn) {
+            return delegate.exceptionally(fn);
         }
 
     }

@@ -29,7 +29,10 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Method;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
 /**
@@ -161,7 +164,26 @@ public class ObservedAspect {
             Object result = pjp.proceed();
             if (result != null && CompletionStage.class.isAssignableFrom(method.getReturnType())) {
                 CompletionStage<?> stage = (CompletionStage<?>) result;
-                return stage.whenComplete((res, error) -> stopObservation(observation, pjp, res, error));
+                // Stopped by whichever happens first: the stage completing, or the stage
+                // returned to the caller being completed or cancelled from the outside.
+                AtomicBoolean stopped = new AtomicBoolean();
+                CompletionStage<?> observedStage = stage.whenComplete((res, error) -> {
+                    if (stopped.compareAndSet(false, true)) {
+                        stopObservation(observation, pjp, res, error);
+                    }
+                });
+                // The action above is skipped if the returned stage is already done, so
+                // handle it being completed or cancelled by the caller: pass it on to
+                // the original stage and make sure the observation is stopped.
+                observedStage.whenComplete((res, error) -> {
+                    if (!stopped.get()) {
+                        propagateCompletion(stage, res, error);
+                        if (stopped.compareAndSet(false, true)) {
+                            stopObservation(observation, pjp, res, error);
+                        }
+                    }
+                });
+                return observedStage;
             }
             stopObservation(observation, pjp, result, null);
             return result;
@@ -169,6 +191,25 @@ public class ObservedAspect {
         catch (Throwable error) {
             stopObservation(observation, pjp, null, error);
             throw error;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void propagateCompletion(CompletionStage<?> stage, @Nullable Object result, @Nullable Throwable error) {
+        try {
+            CompletableFuture<Object> future = (CompletableFuture<Object>) stage.toCompletableFuture();
+            if (error instanceof CancellationException) {
+                future.cancel(true);
+            }
+            else if (error != null) {
+                future.completeExceptionally(error);
+            }
+            else {
+                future.complete(result);
+            }
+        }
+        catch (UnsupportedOperationException ex) {
+            // the original stage cannot be completed through this API; nothing to pass on
         }
     }
 
