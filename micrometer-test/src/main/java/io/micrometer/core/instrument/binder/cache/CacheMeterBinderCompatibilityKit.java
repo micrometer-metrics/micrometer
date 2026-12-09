@@ -21,7 +21,10 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * @author Jon Schneider
@@ -109,9 +112,13 @@ public abstract class CacheMeterBinderCompatibilityKit<C> {
         assertThat(binder.getCache()).isNotNull();
 
         dereferenceCache();
-        System.gc();
 
-        assertThat(binder.getCache()).isNull();
+        // System.gc() is only a hint and some caches release their resources
+        // asynchronously, so keep requesting GC until the weak reference is cleared
+        await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(50)).untilAsserted(() -> {
+            System.gc();
+            assertThat(binder.getCache()).isNull();
+        });
     }
 
 }
