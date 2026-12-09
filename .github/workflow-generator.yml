@@ -7,4 +7,7 @@ workflow.generator:
       test:
         additional-java-versions: [11, 17, 21]
         runs-on: ubuntu-latest-4-16-usw1
-  project.java.versions.primary: 25
+  project:
+    java.versions.primary: 25
+    maven-central.blackhole: true
+    maven-central.mirror: true
