@@ -11,6 +11,18 @@ inputs:
   develocity-access-key:
     description: The key to authenticate with Develocity (Gradle Enterprise)
     required: true
+  maven-central-mirror-url:
+    description: The URL of the Maven Central mirror (used on release/* branches only)
+    required: false
+  gradle-plugin-portal-mirror-url:
+    description: The URL of the Gradle Plugin Portal mirror (used on release/* branches only)
+    required: false
+  mirror-username:
+    description: The username to authenticate with the Maven Central and Gradle Plugin Portal mirrors (used on release/* branches only)
+    required: false
+  mirror-password:
+    description: The password to authenticate with the Maven Central and Gradle Plugin Portal mirrors (used on release/* branches only)
+    required: false
 runs:
   using: composite
   steps:
@@ -24,6 +36,19 @@ runs:
       with:
         validate-wrappers: true
         develocity-access-key: ${{ inputs.develocity-access-key }}
+    - name: Blackhole Maven Central
+      if: ${{ startsWith(github.ref_name, 'release/') }}
+      uses: spring-io/maven-central-mirror-action/.github/actions/blackhole-maven-central@49515bbafbcf7a8737aac47f7c9afa53106379a6 # v0.0.1
+    - name: Set Up Maven Central Mirror
+      if: ${{ startsWith(github.ref_name, 'release/') }}
+      uses: spring-io/maven-central-mirror-action/.github/actions/maven-central-mirror@49515bbafbcf7a8737aac47f7c9afa53106379a6 # v0.0.1
+      with:
+        url: "${{ inputs.maven-central-mirror-url }}"
+        username: "${{ inputs.mirror-username }}"
+        password: "${{ inputs.mirror-password }}"
+        plugin-portal-url: "${{ inputs.gradle-plugin-portal-mirror-url }}"
+        plugin-portal-username: "${{ inputs.mirror-username }}"
+        plugin-portal-password: "${{ inputs.mirror-password }}"
     - name: Setup Build Parameters
       shell: bash
       run: |
