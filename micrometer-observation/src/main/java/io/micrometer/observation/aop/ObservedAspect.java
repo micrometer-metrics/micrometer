@@ -173,13 +173,16 @@ public class ObservedAspect {
                     }
                 });
                 // The action above is skipped if the returned stage is already done, so
-                // handle it being completed or cancelled by the caller: pass it on to
-                // the original stage and make sure the observation is stopped.
+                // handle it being completed or cancelled by the caller. Claiming the
+                // stop first makes sure the observation is stopped before callbacks of
+                // the original stage run and even if passing the completion on fails.
                 observedStage.whenComplete((res, error) -> {
-                    if (!stopped.get()) {
-                        propagateCompletion(stage, res, error);
-                        if (stopped.compareAndSet(false, true)) {
+                    if (stopped.compareAndSet(false, true)) {
+                        try {
                             stopObservation(observation, pjp, res, error);
+                        }
+                        finally {
+                            propagateCompletion(stage, res, error);
                         }
                     }
                 });
@@ -199,7 +202,9 @@ public class ObservedAspect {
         try {
             CompletableFuture<Object> future = (CompletableFuture<Object>) stage.toCompletableFuture();
             if (error instanceof CancellationException) {
-                future.cancel(true);
+                // the caller's mayInterruptIfRunning cannot be recovered from the
+                // CancellationException, so never request an interrupt
+                future.cancel(false);
             }
             else if (error != null) {
                 future.completeExceptionally(error);
