@@ -748,6 +748,42 @@ class ObservedAspectTests {
                 .doesNotHaveError();
         }
 
+        // Known limitation, see gh-8310: when the caller completes or cancels the
+        // returned
+        // stage, callbacks the caller registered on it run before the observation is
+        // stopped (CompletableFuture runs dependents last-in-first-out), so they are part
+        // of the observed duration. These tests pin that so a change to it is deliberate.
+
+        @Test
+        void callbacksOnReturnedStageRunBeforeStopWhenCallerCompletesIt() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            AtomicInteger stopsSeenByCallback = new AtomicInteger(-1);
+            observed.thenAccept(result -> stopsSeenByCallback.set(stopCounter.totalStops()));
+
+            observed.complete("from caller");
+
+            assertThat(stopsSeenByCallback).hasValue(0);
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+        }
+
+        @Test
+        void callbacksOnReturnedStageRunBeforeStopWhenCallerCancelsIt() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> observed = service.passThrough(source);
+            AtomicInteger stopsSeenByCallback = new AtomicInteger(-1);
+            CompletableFuture<String> fallback = observed.exceptionally(error -> {
+                stopsSeenByCallback.set(stopCounter.totalStops());
+                return "fallback";
+            });
+
+            observed.cancel(true);
+
+            assertThat(fallback).isCompletedWithValue("fallback");
+            assertThat(stopsSeenByCallback).hasValue(0);
+            assertThat(stopCounter.stopCounts()).containsExactly(1);
+        }
+
         @Test
         void cancellingReturnedStageStopsObservationForClassLevelAnnotation() {
             CompletableFuture<String> source = new CompletableFuture<>();
