@@ -714,8 +714,12 @@ class ObservedAspectTests {
                 .withThrowableOfType(ExecutionException.class)
                 .withCauseInstanceOf(TimeoutException.class);
             assertThat(source).isNotDone();
-            await().atMost(Duration.ofSeconds(5)).until(() -> stopCounter.totalStops() == 1);
-            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            // the stop happens on the timeout scheduler thread; handlers are notified in
+            // reverse order, so wait for the registry's own handler, notified last
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(registry).hasSingleObservationThat().hasBeenStopped();
+                assertThat(stopCounter.stopCounts()).containsExactly(1);
+            });
             assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
                 .hasSingleObservationThat()
                 .hasBeenStopped()
@@ -732,8 +736,12 @@ class ObservedAspectTests {
 
             assertThat(observed).succeedsWithin(Duration.ofSeconds(5)).isEqualTo("fallback");
             assertThat(source).isNotDone();
-            await().atMost(Duration.ofSeconds(5)).until(() -> stopCounter.totalStops() == 1);
-            assertThat(stopCounter.stopCounts()).containsExactly(1);
+            // the stop happens on the timeout scheduler thread; handlers are notified in
+            // reverse order, so wait for the registry's own handler, notified last
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(registry).hasSingleObservationThat().hasBeenStopped();
+                assertThat(stopCounter.stopCounts()).containsExactly(1);
+            });
             assertThat(registry).doesNotHaveAnyRemainingCurrentObservation()
                 .hasSingleObservationThat()
                 .hasBeenStopped()
