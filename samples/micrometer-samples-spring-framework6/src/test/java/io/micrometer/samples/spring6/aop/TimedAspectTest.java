@@ -38,16 +38,21 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 
+import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static org.assertj.core.api.Assertions.*;
 import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.awaitility.Awaitility.await;
 
 @SuppressWarnings("TypeParameterUnusedInFormals")
 class TimedAspectTest {
@@ -1161,6 +1166,193 @@ class TimedAspectTest {
     }
 
     static class TestError extends Error {
+
+    }
+
+    @Nested
+    @Issue("#8311")
+    class CallerCompletedCompletionStageTests {
+
+        private SimpleMeterRegistry registry;
+
+        private PassThroughAsyncTimedService service;
+
+        @BeforeEach
+        void setUp() {
+            registry = new SimpleMeterRegistry();
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncTimedService());
+            pf.addAspect(new TimedAspect(registry));
+            service = pf.getProxy();
+        }
+
+        @Test
+        void timerRecordsWhenCallerCancelsFuture() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = service.timed(source);
+
+            assertThat(timed.cancel(true)).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.get("work.timer").tag("exception", "CancellationException").timer().count())
+                .isEqualTo(1);
+
+            source.complete("late");
+            assertThat(registry.get("work.timer").tag("exception", "CancellationException").timer().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.timer").tag("exception", "none").timer()).isNull();
+        }
+
+        @Test
+        void timerRecordsWhenCallerTimesOutFuture() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = service.timed(source).orTimeout(10, TimeUnit.MILLISECONDS);
+
+            await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(
+                        registry.get("work.timer").tag("exception", "TimeoutException").timer().count())
+                    .isEqualTo(1));
+            assertThat(timed).isCompletedExceptionally();
+            assertThat(source).isNotDone();
+
+            source.complete("late");
+            assertThat(registry.get("work.timer").tag("exception", "TimeoutException").timer().count()).isEqualTo(1);
+            assertThat(registry.find("work.timer").tag("exception", "none").timer()).isNull();
+        }
+
+        @Test
+        void timerRecordsWhenCallerCompletesOnTimeout() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = service.timed(source)
+                .completeOnTimeout("fallback", 10, TimeUnit.MILLISECONDS);
+
+            await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(registry.get("work.timer").tag("exception", "none").timer().count())
+                    .isEqualTo(1));
+            assertThat(timed).isCompletedWithValue("fallback");
+            assertThat(source).isNotDone();
+
+            source.completeExceptionally(new IllegalStateException("late"));
+            assertThat(registry.get("work.timer").tag("exception", "none").timer().count()).isEqualTo(1);
+            assertThat(registry.find("work.timer").tag("exception", "IllegalStateException").timer()).isNull();
+        }
+
+        @Test
+        void timerRecordsWhenCallerCompletesDirectly() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = service.timed(source);
+
+            assertThat(timed.complete("manual")).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.get("work.timer").tag("exception", "none").timer().count()).isEqualTo(1);
+
+            source.complete("late");
+            assertThat(registry.get("work.timer").tag("exception", "none").timer().count()).isEqualTo(1);
+        }
+
+        @Test
+        void timerRecordsWhenCallerCompletesExceptionally() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = service.timed(source);
+
+            assertThat(timed.completeExceptionally(new IllegalStateException("caller"))).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.get("work.timer").tag("exception", "IllegalStateException").timer().count())
+                .isEqualTo(1);
+
+            source.complete("late");
+            assertThat(registry.get("work.timer").tag("exception", "IllegalStateException").timer().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.timer").tag("exception", "none").timer()).isNull();
+        }
+
+        @Test
+        void longTaskTimerStopsWhenCallerCancelsFuture() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = service.longTask(source);
+            assertThat(registry.get("work.long").longTaskTimer().activeTasks()).isEqualTo(1);
+
+            assertThat(timed.cancel(true)).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.get("work.long").longTaskTimer().activeTasks()).isZero();
+
+            source.complete("late");
+            assertThat(registry.get("work.long").longTaskTimer().activeTasks()).isZero();
+        }
+
+        @Test
+        void longTaskTimerStopsWhenCallerTimesOutFuture() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = service.longTask(source);
+            assertThat(registry.get("work.long").longTaskTimer().activeTasks()).isEqualTo(1);
+
+            timed = timed.orTimeout(10, TimeUnit.MILLISECONDS);
+            await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(registry.get("work.long").longTaskTimer().activeTasks()).isZero());
+            assertThat(timed).isCompletedExceptionally();
+            assertThat(source).isNotDone();
+
+            source.complete("late");
+            assertThat(registry.get("work.long").longTaskTimer().activeTasks()).isZero();
+        }
+
+        @Test
+        void minimalCompletionStageStillRecords() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletionStage<String> timed = service.minimalStage(source.minimalCompletionStage());
+            assertThat(registry.find("work.minimal").timer()).isNull();
+
+            source.complete("ok");
+            assertThat(timed.toCompletableFuture()).isCompletedWithValue("ok");
+            assertThat(registry.get("work.minimal").tag("exception", "none").timer().count()).isEqualTo(1);
+        }
+
+        @Test
+        void nonCompletableFutureCompletionStageRegistersWhenCompleteOnceAndRecords() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            AtomicInteger whenCompleteCalls = new AtomicInteger();
+            CompletionStage<String> nonCfStage = newCountingStage(source, whenCompleteCalls);
+
+            CompletionStage<String> timed = service.minimalStage(nonCfStage);
+            assertThat((Object) timed).isNotInstanceOf(CompletableFuture.class);
+            assertThat(whenCompleteCalls).hasValue(1);
+            assertThat(registry.find("work.minimal").timer()).isNull();
+
+            source.complete("ok");
+            assertThat(timed.toCompletableFuture()).isCompletedWithValue("ok");
+            assertThat(registry.get("work.minimal").tag("exception", "none").timer().count()).isEqualTo(1);
+        }
+
+        @SuppressWarnings("unchecked")
+        private CompletionStage<String> newCountingStage(CompletionStage<String> delegate,
+                AtomicInteger whenCompleteCalls) {
+            return (CompletionStage<String>) Proxy.newProxyInstance(CompletionStage.class.getClassLoader(),
+                    new Class<?>[] { CompletionStage.class }, (proxy, method, args) -> {
+                        if ("whenComplete".equals(method.getName())) {
+                            whenCompleteCalls.incrementAndGet();
+                            CompletionStage<String> next = (CompletionStage<String>) method.invoke(delegate, args);
+                            return newCountingStage(next, whenCompleteCalls);
+                        }
+                        return method.invoke(delegate, args);
+                    });
+        }
+
+    }
+
+    static class PassThroughAsyncTimedService {
+
+        @Timed("work.timer")
+        CompletableFuture<String> timed(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Timed(value = "work.long", longTask = true)
+        CompletableFuture<String> longTask(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Timed("work.minimal")
+        CompletionStage<String> minimalStage(CompletionStage<String> stage) {
+            return stage;
+        }
 
     }
 

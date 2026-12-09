@@ -31,8 +31,11 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -83,6 +86,7 @@ import java.util.function.Predicate;
  * @author Jonatan Ivanov
  * @author Yanming Zhou
  * @author Jeonggi Kim
+ * @author Pavan Solanki
  * @since 1.0.0
  */
 @Aspect
@@ -242,7 +246,7 @@ public class TimedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage.whenComplete((res, throwable) -> record(pjp, result, timed, metricName, sample,
+                    return recordWhenComplete(stage, (res, throwable) -> record(pjp, result, timed, metricName, sample,
                             getExceptionTag(throwable)));
                 }
             }
@@ -326,7 +330,7 @@ public class TimedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage.whenComplete((res, throwable) -> sample.ifPresent(this::stopTimer));
+                    return recordWhenComplete(stage, (res, throwable) -> sample.ifPresent(this::stopTimer));
                 }
             }
             catch (Throwable e) {
@@ -341,6 +345,32 @@ public class TimedAspect {
         finally {
             sample.ifPresent(this::stopTimer);
         }
+    }
+
+    private static CompletionStage<?> recordWhenComplete(CompletionStage<?> stage,
+            BiConsumer<@Nullable Object, @Nullable Throwable> action) {
+        AtomicBoolean recorded = new AtomicBoolean();
+        BiConsumer<@Nullable Object, @Nullable Throwable> recordOnce = (res, throwable) -> {
+            if (recorded.compareAndSet(false, true)) {
+                action.accept(res, throwable);
+            }
+        };
+        CompletionStage<?> timedStage = stage.whenComplete(recordOnce);
+        if (timedStage instanceof CompletableFuture) {
+            // The caller can complete or cancel the returned future (e.g. with cancel or
+            // orTimeout) before the original stage completes. The action registered on
+            // the original stage is then skipped, so record when the returned future
+            // completes. The original stage is intentionally not completed or cancelled.
+            alsoWhenComplete((CompletableFuture<?>) timedStage, recordOnce);
+        }
+        return timedStage;
+    }
+
+    // Nothing needs the dependent future: the action only records the metric.
+    @SuppressWarnings("FutureReturnValueIgnored")
+    private static void alsoWhenComplete(CompletableFuture<?> future,
+            BiConsumer<@Nullable Object, @Nullable Throwable> action) {
+        future.whenComplete(action);
     }
 
     private void stopTimer(LongTaskTimer.Sample sample) {

@@ -26,7 +26,10 @@ import org.aspectj.lang.reflect.MethodSignature;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Method;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -72,6 +75,7 @@ import java.util.function.Predicate;
  * @author Johnny Lim
  * @author Yanming Zhou
  * @author Jeonggi Kim
+ * @author Pavan Solanki
  * @since 1.2.0
  * @see Counted
  */
@@ -246,8 +250,22 @@ public class CountedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage
-                        .whenComplete((res, throwable) -> recordCompletionResult(pjp, result, counted, throwable));
+                    AtomicBoolean recorded = new AtomicBoolean();
+                    BiConsumer<@Nullable Object, @Nullable Throwable> recordOnce = (res, throwable) -> {
+                        if (recorded.compareAndSet(false, true)) {
+                            recordCompletionResult(pjp, result, counted, throwable);
+                        }
+                    };
+                    CompletionStage<?> countedStage = stage.whenComplete(recordOnce);
+                    if (countedStage instanceof CompletableFuture) {
+                        // The caller can complete or cancel the returned future (e.g.
+                        // with cancel or orTimeout) before the original stage completes.
+                        // The action registered on the original stage is then skipped, so
+                        // record when the returned future completes. The original stage
+                        // is intentionally not completed or cancelled.
+                        alsoWhenComplete((CompletableFuture<?>) countedStage, recordOnce);
+                    }
+                    return countedStage;
                 }
             }
             catch (Throwable e) {
@@ -267,6 +285,13 @@ public class CountedAspect {
             record(pjp, null, counted, e.getClass().getSimpleName(), RESULT_TAG_FAILURE_VALUE);
             throw e;
         }
+    }
+
+    // Nothing needs the dependent future: the action only records the counter.
+    @SuppressWarnings("FutureReturnValueIgnored")
+    private static void alsoWhenComplete(CompletableFuture<?> future,
+            BiConsumer<@Nullable Object, @Nullable Throwable> action) {
+        future.whenComplete(action);
     }
 
     private void recordCompletionResult(ProceedingJoinPoint pjp, @Nullable Object methodResult, Counted counted,
