@@ -332,8 +332,10 @@ public class StatsdMeterRegistry extends MeterRegistry {
 
     @Override
     public void close() {
-        poll();
-        this.sink.complete();
+        if (!isClosed()) {
+            poll();
+            this.sink.complete();
+        }
         stop();
         super.close();
     }
