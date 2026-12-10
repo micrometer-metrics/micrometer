@@ -34,12 +34,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 
-import java.util.concurrent.CompletableFuture;
+import java.time.Duration;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Unit tests for the {@link CountedAspect} aspect.
@@ -482,6 +486,254 @@ class CountedAspectTest {
         @Counted("method.counted")
         String greet() {
             return "hello";
+        }
+
+    }
+
+    /**
+     * The caller completing or cancelling the returned {@link CompletableFuture} (for
+     * example with {@code cancel} or {@code orTimeout}) before the method's own stage
+     * completes must still count, exactly once, and must not complete or cancel the
+     * method's own stage.
+     */
+    @Nested
+    @SuppressWarnings("FutureReturnValueIgnored")
+    class CallerCompletesReturnedFutureTests {
+
+        private final MeterRegistry registry = new SimpleMeterRegistry();
+
+        private final PassThroughCountedService service = proxy(new CountedAspect(registry));
+
+        private PassThroughCountedService proxy(CountedAspect aspect) {
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughCountedService());
+            pf.addAspect(aspect);
+            return pf.getProxy();
+        }
+
+        private double count(String name) {
+            return registry.find(name).counters().stream().mapToDouble(Counter::count).sum();
+        }
+
+        private double count(String name, String result, String exception) {
+            return registry.get(name).tag("result", result).tag("exception", exception).counter().count();
+        }
+
+        @Test
+        void cancellingReturnedFutureCountsFailureAndLeavesSourceAlone() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            AtomicInteger sourceCallbacks = new AtomicInteger();
+            source.whenComplete((result, error) -> sourceCallbacks.incrementAndGet());
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            assertThat(returned.cancel(true)).isTrue();
+
+            assertThat(count("passThrough", "failure", "CancellationException")).isEqualTo(1);
+            assertThat(count("passThrough")).isEqualTo(1);
+            assertThat(source).isNotDone();
+            assertThat(sourceCallbacks).hasValue(0);
+        }
+
+        @Test
+        void completingReturnedFutureCountsSuccessAndLeavesSourceAlone() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            assertThat(returned.complete("from caller")).isTrue();
+
+            assertThat(count("passThrough", "success", "none")).isEqualTo(1);
+            assertThat(count("passThrough")).isEqualTo(1);
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void completingReturnedFutureExceptionallyCountsFailure() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            assertThat(returned.completeExceptionally(new IllegalStateException("simulated"))).isTrue();
+
+            assertThat(count("passThrough", "failure", "IllegalStateException")).isEqualTo(1);
+            assertThat(count("passThrough")).isEqualTo(1);
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void timingOutReturnedFutureCountsFailureWithTimeoutException() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            returned.orTimeout(10, TimeUnit.MILLISECONDS);
+
+            // counted on the timeout scheduler thread
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(count("passThrough", "failure", "TimeoutException")).isEqualTo(1);
+                assertThat(count("passThrough")).isEqualTo(1);
+            });
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void completingReturnedFutureOnTimeoutCountsSuccess() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            returned.completeOnTimeout("fallback", 10, TimeUnit.MILLISECONDS);
+
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(count("passThrough", "success", "none")).isEqualTo(1);
+                assertThat(count("passThrough")).isEqualTo(1);
+            });
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void cancellingReturnedFutureCountsFailureWhenRecordingFailuresOnly() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.failuresOnly(source);
+
+            returned.cancel(true);
+
+            assertThat(count("failuresOnly", "failure", "CancellationException")).isEqualTo(1);
+            assertThat(count("failuresOnly")).isEqualTo(1);
+        }
+
+        @Test
+        void completingReturnedFutureCountsNothingWhenRecordingFailuresOnly() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.failuresOnly(source);
+
+            returned.complete("from caller");
+            source.completeExceptionally(new IllegalStateException("later"));
+
+            assertThat(registry.find("failuresOnly").counters()).isEmpty();
+        }
+
+        @Test
+        void completingSourceAfterReturnedFutureWasCancelledDoesNotCountAgain() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+            returned.cancel(true);
+
+            assertThat(source.complete("later")).isTrue();
+
+            assertThat(count("passThrough", "failure", "CancellationException")).isEqualTo(1);
+            assertThat(count("passThrough")).isEqualTo(1);
+        }
+
+        @Test
+        void cancellingReturnedFutureAfterSourceCompletedDoesNotCountAgain() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+            source.complete("result");
+
+            assertThat(returned.cancel(true)).isFalse();
+
+            assertThat(count("passThrough", "success", "none")).isEqualTo(1);
+            assertThat(count("passThrough")).isEqualTo(1);
+        }
+
+        @Test
+        void cancellingReturnedFutureWhileCountingCountsOnlyOnce() throws Exception {
+            CountDownLatch countingEntered = new CountDownLatch(1);
+            CountDownLatch releaseCounting = new CountDownLatch(1);
+            AtomicBoolean blockNextCounting = new AtomicBoolean();
+            // the tags are resolved while counting, so this blocks the first count
+            Function<ProceedingJoinPoint, Iterable<Tag>> blockingTags = pjp -> {
+                if (blockNextCounting.compareAndSet(true, false)) {
+                    countingEntered.countDown();
+                    try {
+                        releaseCounting.await(5, TimeUnit.SECONDS);
+                    }
+                    catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return Tags.empty();
+            };
+            PassThroughCountedService blockingService = proxy(new CountedAspect(registry, blockingTags));
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = blockingService.passThrough(source);
+            blockNextCounting.set(true);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Boolean> completer = executor.submit(() -> source.complete("result"));
+                assertThat(countingEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+                // the returned future is not done yet: the source completion is counting
+                returned.cancel(true);
+
+                releaseCounting.countDown();
+                assertThat(completer.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                releaseCounting.countDown();
+                executor.shutdownNow();
+            }
+
+            assertThat(count("passThrough", "success", "none")).isEqualTo(1);
+            assertThat(count("passThrough")).isEqualTo(1);
+        }
+
+        @Test
+        void cancelRacingWithCompletionCountsEachCallExactlyOnce() throws Exception {
+            int iterations = 1_000;
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                for (int i = 0; i < iterations; i++) {
+                    CompletableFuture<String> source = new CompletableFuture<>();
+                    CompletableFuture<String> returned = service.passThrough(source);
+                    CyclicBarrier barrier = new CyclicBarrier(2);
+                    Future<Boolean> canceller = executor.submit(() -> {
+                        barrier.await();
+                        return returned.cancel(true);
+                    });
+                    Future<Boolean> completer = executor.submit(() -> {
+                        barrier.await();
+                        return source.complete("result");
+                    });
+                    canceller.get(5, TimeUnit.SECONDS);
+                    completer.get(5, TimeUnit.SECONDS);
+                }
+            }
+            finally {
+                executor.shutdownNow();
+            }
+
+            assertThat(count("passThrough")).isEqualTo(iterations);
+        }
+
+        @Test
+        void returnedStageThatIsNotACompletableFutureGetsNoExtraDependent() {
+            CompletableFuture<String> delegate = new CompletableFuture<>();
+            AtomicInteger whenCompleteCalls = new AtomicInteger();
+
+            service.passThroughStage(new WhenCompleteCountingStage<>(delegate, whenCompleteCalls));
+
+            // only the action that counts when the method's stage completes
+            assertThat(whenCompleteCalls).hasValue(1);
+
+            delegate.complete("result");
+
+            assertThat(count("passThroughStage", "success", "none")).isEqualTo(1);
+        }
+
+    }
+
+    static class PassThroughCountedService {
+
+        @Counted("passThrough")
+        CompletableFuture<String> passThrough(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Counted(value = "failuresOnly", recordFailuresOnly = true)
+        CompletableFuture<String> failuresOnly(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Counted("passThroughStage")
+        CompletionStage<String> passThroughStage(CompletionStage<String> stage) {
+            return stage;
         }
 
     }

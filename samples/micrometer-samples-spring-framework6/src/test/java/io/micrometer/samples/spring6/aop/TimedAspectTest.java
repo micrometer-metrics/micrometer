@@ -38,16 +38,18 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 
+import java.time.Duration;
 import java.util.Locale;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static org.assertj.core.api.Assertions.*;
 import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.awaitility.Awaitility.await;
 
 @SuppressWarnings("TypeParameterUnusedInFormals")
 class TimedAspectTest {
@@ -542,6 +544,302 @@ class TimedAspectTest {
 
         assertThatNoException().isThrownBy(() -> service.brokenExtraTags().get());
         assertThat(registry.getMeters()).isEmpty();
+    }
+
+    /**
+     * The caller completing or cancelling the returned {@link CompletableFuture} (for
+     * example with {@code cancel} or {@code orTimeout}) before the method's own stage
+     * completes must still record, exactly once, and must not complete or cancel the
+     * method's own stage.
+     */
+    @Nested
+    @SuppressWarnings("FutureReturnValueIgnored")
+    class CallerCompletesReturnedFutureTests {
+
+        private final MeterRegistry registry = new SimpleMeterRegistry();
+
+        private final PassThroughTimedService service = proxy(new TimedAspect(registry));
+
+        private PassThroughTimedService proxy(TimedAspect aspect) {
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughTimedService());
+            pf.addAspect(aspect);
+            return pf.getProxy();
+        }
+
+        private long timerCount() {
+            return registry.find("passThrough").timers().stream().mapToLong(Timer::count).sum();
+        }
+
+        private long timerCount(String exception) {
+            return registry.get("passThrough").tag("exception", exception).timer().count();
+        }
+
+        private int activeLongTasks() {
+            return registry.get("longPassThrough").longTaskTimer().activeTasks();
+        }
+
+        @Test
+        void cancellingReturnedFutureRecordsTimerAndLeavesSourceAlone() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            AtomicInteger sourceCallbacks = new AtomicInteger();
+            source.whenComplete((result, error) -> sourceCallbacks.incrementAndGet());
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            assertThat(returned.cancel(true)).isTrue();
+
+            assertThat(timerCount("CancellationException")).isEqualTo(1);
+            assertThat(timerCount()).isEqualTo(1);
+            assertThat(source).isNotDone();
+            assertThat(sourceCallbacks).hasValue(0);
+        }
+
+        @Test
+        void completingReturnedFutureRecordsTimerAndLeavesSourceAlone() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            assertThat(returned.complete("from caller")).isTrue();
+
+            assertThat(timerCount("none")).isEqualTo(1);
+            assertThat(timerCount()).isEqualTo(1);
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void completingReturnedFutureExceptionallyRecordsTimerWithException() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            assertThat(returned.completeExceptionally(new IllegalStateException("simulated"))).isTrue();
+
+            assertThat(timerCount("IllegalStateException")).isEqualTo(1);
+            assertThat(timerCount()).isEqualTo(1);
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void timingOutReturnedFutureRecordsTimerWithTimeoutException() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            returned.orTimeout(10, TimeUnit.MILLISECONDS);
+
+            // recorded on the timeout scheduler thread
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(timerCount("TimeoutException")).isEqualTo(1);
+                assertThat(timerCount()).isEqualTo(1);
+            });
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void completingReturnedFutureOnTimeoutRecordsTimer() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+
+            returned.completeOnTimeout("fallback", 10, TimeUnit.MILLISECONDS);
+
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(timerCount("none")).isEqualTo(1);
+                assertThat(timerCount()).isEqualTo(1);
+            });
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void completingSourceAfterReturnedFutureWasCancelledDoesNotRecordAgain() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+            returned.cancel(true);
+
+            assertThat(source.complete("later")).isTrue();
+
+            assertThat(timerCount("CancellationException")).isEqualTo(1);
+            assertThat(timerCount()).isEqualTo(1);
+        }
+
+        @Test
+        void cancellingReturnedFutureAfterSourceCompletedDoesNotRecordAgain() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.passThrough(source);
+            source.complete("result");
+
+            assertThat(returned.cancel(true)).isFalse();
+
+            assertThat(timerCount("none")).isEqualTo(1);
+            assertThat(timerCount()).isEqualTo(1);
+        }
+
+        @Test
+        void cancellingReturnedFutureWhileRecordingRecordsOnlyOnce() throws Exception {
+            CountDownLatch recordingEntered = new CountDownLatch(1);
+            CountDownLatch releaseRecording = new CountDownLatch(1);
+            AtomicBoolean blockNextRecording = new AtomicBoolean();
+            // the tags are resolved while recording, so this blocks the first recording
+            Function<ProceedingJoinPoint, Iterable<Tag>> blockingTags = pjp -> {
+                if (blockNextRecording.compareAndSet(true, false)) {
+                    recordingEntered.countDown();
+                    try {
+                        releaseRecording.await(5, TimeUnit.SECONDS);
+                    }
+                    catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return Tags.empty();
+            };
+            PassThroughTimedService blockingService = proxy(new TimedAspect(registry, blockingTags));
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = blockingService.passThrough(source);
+            blockNextRecording.set(true);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Boolean> completer = executor.submit(() -> source.complete("result"));
+                assertThat(recordingEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+                // the returned future is not done yet: the source completion is recording
+                returned.cancel(true);
+
+                releaseRecording.countDown();
+                assertThat(completer.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                releaseRecording.countDown();
+                executor.shutdownNow();
+            }
+
+            assertThat(timerCount("none")).isEqualTo(1);
+            assertThat(timerCount()).isEqualTo(1);
+        }
+
+        @Test
+        void cancelRacingWithCompletionRecordsEachCallExactlyOnce() throws Exception {
+            int iterations = 1_000;
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                for (int i = 0; i < iterations; i++) {
+                    CompletableFuture<String> source = new CompletableFuture<>();
+                    CompletableFuture<String> returned = service.passThrough(source);
+                    CyclicBarrier barrier = new CyclicBarrier(2);
+                    Future<Boolean> canceller = executor.submit(() -> {
+                        barrier.await();
+                        return returned.cancel(true);
+                    });
+                    Future<Boolean> completer = executor.submit(() -> {
+                        barrier.await();
+                        return source.complete("result");
+                    });
+                    canceller.get(5, TimeUnit.SECONDS);
+                    completer.get(5, TimeUnit.SECONDS);
+                }
+            }
+            finally {
+                executor.shutdownNow();
+            }
+
+            assertThat(timerCount()).isEqualTo(iterations);
+        }
+
+        @Test
+        void returnedStageThatIsNotACompletableFutureGetsNoExtraDependent() {
+            CompletableFuture<String> delegate = new CompletableFuture<>();
+            AtomicInteger whenCompleteCalls = new AtomicInteger();
+
+            service.passThroughStage(new WhenCompleteCountingStage<>(delegate, whenCompleteCalls));
+
+            // only the action that records when the method's stage completes
+            assertThat(whenCompleteCalls).hasValue(1);
+
+            delegate.complete("result");
+
+            assertThat(registry.get("passThroughStage").tag("exception", "none").timer().count()).isEqualTo(1);
+        }
+
+        @Test
+        void cancellingReturnedFutureStopsLongTaskTimerAndLeavesSourceAlone() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.longPassThrough(source);
+            assertThat(activeLongTasks()).isEqualTo(1);
+
+            returned.cancel(true);
+
+            assertThat(activeLongTasks()).isZero();
+            assertThat(source).isNotDone();
+
+            source.complete("later");
+
+            assertThat(activeLongTasks()).isZero();
+        }
+
+        @Test
+        void completingReturnedFutureStopsLongTaskTimer() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.longPassThrough(source);
+
+            returned.complete("from caller");
+
+            assertThat(activeLongTasks()).isZero();
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void timingOutReturnedFutureStopsLongTaskTimer() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> returned = service.longPassThrough(source);
+
+            returned.orTimeout(10, TimeUnit.MILLISECONDS);
+
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(activeLongTasks()).isZero());
+            assertThat(source).isNotDone();
+        }
+
+        @Test
+        void cancelRacingWithCompletionLeavesNoActiveLongTask() throws Exception {
+            int iterations = 1_000;
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                for (int i = 0; i < iterations; i++) {
+                    CompletableFuture<String> source = new CompletableFuture<>();
+                    CompletableFuture<String> returned = service.longPassThrough(source);
+                    CyclicBarrier barrier = new CyclicBarrier(2);
+                    Future<Boolean> canceller = executor.submit(() -> {
+                        barrier.await();
+                        return returned.cancel(true);
+                    });
+                    Future<Boolean> completer = executor.submit(() -> {
+                        barrier.await();
+                        return source.complete("result");
+                    });
+                    canceller.get(5, TimeUnit.SECONDS);
+                    completer.get(5, TimeUnit.SECONDS);
+                }
+            }
+            finally {
+                executor.shutdownNow();
+            }
+
+            assertThat(activeLongTasks()).isZero();
+        }
+
+    }
+
+    static class PassThroughTimedService {
+
+        @Timed("passThrough")
+        CompletableFuture<String> passThrough(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Timed(value = "longPassThrough", longTask = true)
+        CompletableFuture<String> longPassThrough(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Timed("passThroughStage")
+        CompletionStage<String> passThroughStage(CompletionStage<String> stage) {
+            return stage;
+        }
+
     }
 
     @Nested

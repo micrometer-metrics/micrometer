@@ -242,8 +242,8 @@ public class TimedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage.whenComplete((res, throwable) -> record(pjp, result, timed, metricName, sample,
-                            getExceptionTag(throwable)));
+                    return CompletionStageSupport.whenCompleteOnce(stage, (res, throwable) -> record(pjp, result, timed,
+                            metricName, sample, getExceptionTag(throwable)));
                 }
             }
             catch (Throwable e) {
@@ -326,7 +326,8 @@ public class TimedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage.whenComplete((res, throwable) -> sample.ifPresent(this::stopTimer));
+                    return CompletionStageSupport.whenCompleteOnce(stage,
+                            (res, throwable) -> sample.ifPresent(this::stopTimer));
                 }
             }
             catch (Throwable e) {

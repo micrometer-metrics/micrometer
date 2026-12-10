@@ -216,7 +216,10 @@ public class CountedAspect {
      * subclasses, the counters will be incremented only when the {@link CompletionStage}
      * is completed. If completed exceptionally a failure is recorded, otherwise if
      * {@link Counted#recordFailuresOnly()} is set to {@code false}, a success is
-     * recorded.
+     * recorded. If the caller completes or cancels the returned
+     * {@link java.util.concurrent.CompletableFuture} first (for example with
+     * {@code cancel} or {@code orTimeout}), the counters are incremented at that point,
+     * based on how it was completed.
      * @param pjp Encapsulates some information about the intercepted area.
      * @param counted The annotation.
      * @return Whatever the intercepted method returns.
@@ -246,8 +249,8 @@ public class CountedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage
-                        .whenComplete((res, throwable) -> recordCompletionResult(pjp, result, counted, throwable));
+                    return CompletionStageSupport.whenCompleteOnce(stage,
+                            (res, throwable) -> recordCompletionResult(pjp, result, counted, throwable));
                 }
             }
             catch (Throwable e) {
