@@ -26,6 +26,9 @@ import io.micrometer.observation.tck.InvalidObservationException.HistoryElement;
 import org.jspecify.annotations.Nullable;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -35,9 +38,8 @@ import static io.micrometer.observation.tck.TestObservationRegistry.Capability.*
 
 /**
  * An {@link ObservationHandler} that validates the order of events of an Observation (for
- * example stop should be called after start) and with a validation message and the
- * original context, it publishes the events of these invalid scenarios to the
- * {@link Consumer} of your choice.
+ * example stop should be called after start), records detected violations, and publishes
+ * them to the configured {@link Consumer}.
  *
  * @author Jonatan Ivanov
  * @author Seonghyeok Lee
@@ -46,32 +48,35 @@ class ObservationValidator implements ObservationHandler<Context> {
 
     private final Set<Capability> capabilities;
 
-    private final Consumer<ValidationResult> consumer;
+    private final Consumer<InvalidObservationException> consumer;
 
     private final Predicate<Context> supportsContextPredicate;
 
     private final Map<String, Set<String>> lowCardinalityKeysByObservationName;
 
+    private final Queue<InvalidObservationException> invalidObservations = new ConcurrentLinkedQueue<>();
+
     private ThreadLocal<Deque<Context>> scopedContexts;
 
     ObservationValidator(Set<Capability> capabilities) {
+        this(capabilities, ObservationValidator::throwInvalidObservationException);
+    }
+
+    ObservationValidator(Set<Capability> capabilities, Consumer<InvalidObservationException> consumer) {
         this.capabilities = capabilities;
-        this.consumer = ObservationValidator::throwInvalidObservationException;
+        this.consumer = consumer;
         this.supportsContextPredicate = context -> !(context instanceof NullContext);
-        this.lowCardinalityKeysByObservationName = new HashMap<>();
+        this.lowCardinalityKeysByObservationName = new ConcurrentHashMap<>();
         this.scopedContexts = ThreadLocal.withInitial(ArrayDeque::new);
     }
 
     @Override
     public void onStart(Context context) {
         addHistoryElement(context, EventName.START);
-        Status status = context.get(Status.class);
-        if (status != null) {
-            consumer.accept(new ValidationResult(
+        Status status = context.computeIfAbsent(Status.class, clazz -> new Status());
+        if (!status.markStarted()) {
+            handleValidationResult(new ValidationResult(
                     "Invalid start: Observation '" + context.getName() + "' has already been started", context));
-        }
-        else {
-            context.put(Status.class, new Status());
         }
     }
 
@@ -109,9 +114,10 @@ class ObservationValidator implements ObservationHandler<Context> {
         if (capabilities.contains(SCOPES_SHOULD_BE_CLOSED_IN_REVERSE_ORDER_OF_OPENING)) {
             Context currentContext = scopedContexts.get().pollFirst();
             if (currentContext != null && currentContext != context) {
-                consumer.accept(new ValidationResult("Invalid scope closing order: Observation '" + context.getName()
-                        + "' had its scope closed before the most recently opened scope for Observation '"
-                        + currentContext.getName() + "' was closed", context));
+                handleValidationResult(
+                        new ValidationResult("Invalid scope closing order: Observation '" + context.getName()
+                                + "' had its scope closed before the most recently opened scope for Observation '"
+                                + currentContext.getName() + "' was closed", context));
             }
         }
         if (capabilities.contains(SCOPES_SHOULD_BE_OPENED_AND_CLOSED_ON_THE_SAME_THREAD)) {
@@ -119,7 +125,7 @@ class ObservationValidator implements ObservationHandler<Context> {
             if (openingThreadId != null) {
                 long closingThreadId = Thread.currentThread().getId();
                 if (!openingThreadId.equals(closingThreadId)) {
-                    consumer.accept(new ValidationResult("Invalid scope closing thread: Observation '"
+                    handleValidationResult(new ValidationResult("Invalid scope closing thread: Observation '"
                             + context.getName() + "' had a scope opened on thread '" + openingThreadId
                             + "' but closed on thread '" + closingThreadId + "'", context));
                 }
@@ -144,9 +150,10 @@ class ObservationValidator implements ObservationHandler<Context> {
     @Override
     public void onStop(Context context) {
         addHistoryElement(context, EventName.STOP);
-        Status status = checkIfObservationWasStartedButNotStopped("Invalid stop", context);
-        if (status != null) {
-            status.markStopped();
+        Status status = checkIfObservationWasStarted("Invalid stop", context);
+        if (status != null && !status.markStopped()) {
+            handleValidationResult(new ValidationResult(
+                    "Invalid stop: Observation '" + context.getName() + "' has already been stopped", context));
         }
         if (capabilities.contains(OBSERVATIONS_WITH_THE_SAME_NAME_SHOULD_HAVE_THE_SAME_SET_OF_LOW_CARDINALITY_KEYS)) {
             checkIfObservationsWithTheSameNameHaveTheSameSetOfLowCardinalityKeys(context);
@@ -158,9 +165,14 @@ class ObservationValidator implements ObservationHandler<Context> {
         return supportsContextPredicate.test(context);
     }
 
+    Queue<InvalidObservationException> getInvalidObservations() {
+        return this.invalidObservations;
+    }
+
     void clear() {
         this.lowCardinalityKeysByObservationName.clear();
         this.scopedContexts = ThreadLocal.withInitial(ArrayDeque::new);
+        this.invalidObservations.clear();
     }
 
     private History addHistoryElement(Context context, EventName eventName) {
@@ -171,9 +183,10 @@ class ObservationValidator implements ObservationHandler<Context> {
 
     private @Nullable Status checkIfObservationWasStarted(String prefix, Context context) {
         Status status = context.get(Status.class);
-        if (status == null) {
-            consumer.accept(new ValidationResult(
+        if (status == null || !status.isStarted()) {
+            handleValidationResult(new ValidationResult(
                     prefix + ": Observation '" + context.getName() + "' has not been started yet", context));
+            return null;
         }
 
         return status;
@@ -182,7 +195,7 @@ class ObservationValidator implements ObservationHandler<Context> {
     private @Nullable Status checkIfObservationWasStartedButNotStopped(String prefix, Context context) {
         Status status = checkIfObservationWasStarted(prefix, context);
         if (status != null && status.isStopped()) {
-            consumer.accept(new ValidationResult(
+            handleValidationResult(new ValidationResult(
                     prefix + ": Observation '" + context.getName() + "' has already been stopped", context));
         }
 
@@ -190,21 +203,16 @@ class ObservationValidator implements ObservationHandler<Context> {
     }
 
     private void checkIfObservationsWithTheSameNameHaveTheSameSetOfLowCardinalityKeys(Context context) {
-        Set<String> existingKeys = lowCardinalityKeysByObservationName.get(context.getName());
         Set<String> currentKeys = getLowCardinalityKeys(context);
-        if (existingKeys != null) {
-            if (!existingKeys.equals(currentKeys)) {
-                String message = "Using a consistent set of low cardinality keys for Observations with the same name is "
-                        + "recommended best practice if metrics will be produced from the Observations."
-                        + " There is already an existing observation named '" + context.getName()
-                        + "' containing keys [" + String.join(", ", existingKeys)
-                        + "]. The observation you are attempting to register" + " has keys ["
-                        + String.join(", ", currentKeys) + "].";
-                throw new InvalidObservationException(message, context);
-            }
-        }
-        else {
-            lowCardinalityKeysByObservationName.put(Objects.requireNonNull(context.getName()), currentKeys);
+        Set<String> existingKeys = lowCardinalityKeysByObservationName
+            .putIfAbsent(Objects.requireNonNull(context.getName()), currentKeys);
+        if (existingKeys != null && !existingKeys.equals(currentKeys)) {
+            String message = "Using a consistent set of low cardinality keys for Observations with the same name is "
+                    + "recommended best practice if metrics will be produced from the Observations."
+                    + " There is already an existing observation named '" + context.getName() + "' containing keys ["
+                    + String.join(", ", existingKeys) + "]. The observation you are attempting to register"
+                    + " has keys [" + String.join(", ", currentKeys) + "].";
+            handleValidationResult(new ValidationResult(message, context));
         }
     }
 
@@ -216,10 +224,16 @@ class ObservationValidator implements ObservationHandler<Context> {
         return keyValues.stream().map(KeyValue::getKey).collect(Collectors.toSet());
     }
 
-    private static void throwInvalidObservationException(ValidationResult validationResult) {
+    private void handleValidationResult(ValidationResult validationResult) {
         History history = validationResult.getContext().getOrDefault(History.class, History::new);
-        throw new InvalidObservationException(validationResult.getMessage(), validationResult.getContext(),
-                history.getHistoryElements());
+        InvalidObservationException exception = new InvalidObservationException(validationResult.getMessage(),
+                validationResult.getContext(), history.getHistoryElements());
+        this.invalidObservations.add(exception);
+        this.consumer.accept(exception);
+    }
+
+    private static void throwInvalidObservationException(InvalidObservationException exception) {
+        throw exception;
     }
 
     static class ValidationResult {
@@ -250,14 +264,24 @@ class ObservationValidator implements ObservationHandler<Context> {
 
     static class Status {
 
-        private boolean stopped = false;
+        private final AtomicBoolean started = new AtomicBoolean(false);
 
-        boolean isStopped() {
-            return stopped;
+        private final AtomicBoolean stopped = new AtomicBoolean(false);
+
+        boolean markStarted() {
+            return started.compareAndSet(false, true);
         }
 
-        void markStopped() {
-            stopped = true;
+        boolean isStarted() {
+            return started.get();
+        }
+
+        boolean isStopped() {
+            return stopped.get();
+        }
+
+        boolean markStopped() {
+            return stopped.compareAndSet(false, true);
         }
 
     }
@@ -268,23 +292,23 @@ class ObservationValidator implements ObservationHandler<Context> {
 
         private final Deque<Long> scopeOpeningThreadIds = new ArrayDeque<>();
 
-        private void addHistoryElement(EventName eventName) {
+        private synchronized void addHistoryElement(EventName eventName) {
             historyElements.add(new HistoryElement(eventName));
         }
 
-        private List<HistoryElement> getHistoryElements() {
-            return Collections.unmodifiableList(historyElements);
+        private synchronized List<HistoryElement> getHistoryElements() {
+            return Collections.unmodifiableList(new ArrayList<>(historyElements));
         }
 
-        private void addCurrentThreadToScopeOpeningThreadIds() {
+        private synchronized void addCurrentThreadToScopeOpeningThreadIds() {
             scopeOpeningThreadIds.push(Thread.currentThread().getId());
         }
 
-        private @Nullable Long pollFirstScopeOpeningThreadId() {
+        private synchronized @Nullable Long pollFirstScopeOpeningThreadId() {
             return scopeOpeningThreadIds.pollFirst();
         }
 
-        private void clearScopeOpeningThreadIds() {
+        private synchronized void clearScopeOpeningThreadIds() {
             scopeOpeningThreadIds.clear();
         }
 
