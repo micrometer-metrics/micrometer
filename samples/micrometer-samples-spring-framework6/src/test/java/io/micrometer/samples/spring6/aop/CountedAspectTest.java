@@ -342,6 +342,24 @@ class CountedAspectTest {
         return getAdvisedService(countedService, new CountedAspect(meterRegistry, joinPoint));
     }
 
+    @Test
+    void countedWithFailureWhenCallerCancelsTheReturnedFuture() {
+        GuardedResult guardedResult = new GuardedResult();
+        CompletableFuture<?> completableFuture = asyncCountedService.succeedWithMetrics(guardedResult);
+
+        assertThat(completableFuture.cancel(true)).isTrue();
+
+        Counter counter = meterRegistry.get("metric.success")
+            .tag("method", "succeedWithMetrics")
+            .tag("class", getClass().getName() + "$AsyncCountedService")
+            .tag("extra", "tag")
+            .tag("exception", "CancellationException")
+            .tag("result", "failure")
+            .counter();
+
+        assertThat(counter.count()).isOne();
+    }
+
     static class AsyncCountedService {
 
         @Counted(value = "metric.none", recordFailuresOnly = true)
