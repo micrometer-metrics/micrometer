@@ -44,7 +44,12 @@ import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -1292,6 +1297,50 @@ class TimedAspectTest {
 
             source.complete("late");
             assertThat(registry.get("work.long").longTaskTimer().activeTasks()).isZero();
+        }
+
+        @Test
+        void timerRecordsOnlyOnceWhenCallerCancelsWhileRecording() throws Exception {
+            CountDownLatch recordingEntered = new CountDownLatch(1);
+            CountDownLatch releaseRecording = new CountDownLatch(1);
+            AtomicBoolean blockNextRecording = new AtomicBoolean();
+            // the tags are resolved while recording, so this blocks the first recording
+            Function<ProceedingJoinPoint, Iterable<Tag>> blockingTags = pjp -> {
+                if (blockNextRecording.compareAndSet(true, false)) {
+                    recordingEntered.countDown();
+                    try {
+                        releaseRecording.await(5, TimeUnit.SECONDS);
+                    }
+                    catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return Tags.empty();
+            };
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncTimedService());
+            pf.addAspect(new TimedAspect(registry, blockingTags));
+            PassThroughAsyncTimedService blockingService = pf.getProxy();
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = blockingService.timed(source);
+            blockNextRecording.set(true);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Boolean> completer = executor.submit(() -> source.complete("result"));
+                assertThat(recordingEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+                // the returned future is not done yet: the source completion is recording
+                timed.cancel(true);
+
+                releaseRecording.countDown();
+                assertThat(completer.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                releaseRecording.countDown();
+                executor.shutdownNow();
+            }
+
+            assertThat(registry.get("work.timer").tag("exception", "none").timer().count()).isEqualTo(1);
+            assertThat(registry.find("work.timer").timers()).hasSize(1);
         }
 
         @Test

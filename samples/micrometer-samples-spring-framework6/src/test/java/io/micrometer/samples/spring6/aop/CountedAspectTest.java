@@ -38,7 +38,12 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -982,6 +987,51 @@ class CountedAspectTest {
             assertThat(registry.get("work.counted").tag("result", "success").tag("exception", "none").counter().count())
                 .isEqualTo(1);
             assertThat(registry.find("work.counted").tag("result", "failure").counter()).isNull();
+        }
+
+        @Test
+        void counterCountsOnlyOnceWhenCallerCancelsWhileCounting() throws Exception {
+            CountDownLatch countingEntered = new CountDownLatch(1);
+            CountDownLatch releaseCounting = new CountDownLatch(1);
+            AtomicBoolean blockNextCounting = new AtomicBoolean();
+            // the tags are resolved while counting, so this blocks the first counting
+            Function<ProceedingJoinPoint, Iterable<Tag>> blockingTags = pjp -> {
+                if (blockNextCounting.compareAndSet(true, false)) {
+                    countingEntered.countDown();
+                    try {
+                        releaseCounting.await(5, TimeUnit.SECONDS);
+                    }
+                    catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return Tags.empty();
+            };
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncCountedService());
+            pf.addAspect(new CountedAspect(registry, blockingTags));
+            PassThroughAsyncCountedService blockingService = pf.getProxy();
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = blockingService.counted(source);
+            blockNextCounting.set(true);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Boolean> completer = executor.submit(() -> source.complete("result"));
+                assertThat(countingEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+                // the returned future is not done yet: the source completion is counting
+                counted.cancel(true);
+
+                releaseCounting.countDown();
+                assertThat(completer.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                releaseCounting.countDown();
+                executor.shutdownNow();
+            }
+
+            assertThat(registry.get("work.counted").tag("result", "success").tag("exception", "none").counter().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.counted").counters()).hasSize(1);
         }
 
         @Test
