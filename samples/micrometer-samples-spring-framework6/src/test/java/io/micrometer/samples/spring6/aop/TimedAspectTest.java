@@ -1048,6 +1048,91 @@ class TimedAspectTest {
 
     }
 
+    @Test
+    void timeMethodRecordsWhenCallerCancelsTheReturnedFuture() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+
+        AspectJProxyFactory pf = new AspectJProxyFactory(new AsyncTimedService());
+        pf.addAspect(new TimedAspect(registry));
+
+        AsyncTimedService service = pf.getProxy();
+
+        GuardedResult guardedResult = new GuardedResult();
+        CompletableFuture<?> completableFuture = service.call(guardedResult);
+
+        assertThat(completableFuture.cancel(true)).isTrue();
+
+        assertThat(registry.get("call")
+            .tag("class", getClass().getName() + "$AsyncTimedService")
+            .tag("method", "call")
+            .tag("extra", "tag")
+            .tag("exception", "CancellationException")
+            .timer()
+            .count()).isEqualTo(1);
+
+        // The stage the method returned completing later must not record a second time.
+        guardedResult.complete();
+        assertThat(registry.get("call")
+            .tag("class", getClass().getName() + "$AsyncTimedService")
+            .tag("method", "call")
+            .tag("extra", "tag")
+            .tag("exception", "CancellationException")
+            .timer()
+            .count()).isEqualTo(1);
+    }
+
+    @Test
+    void timeMethodRecordsWhenReturnedFutureTimesOut() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+
+        AspectJProxyFactory pf = new AspectJProxyFactory(new AsyncTimedService());
+        pf.addAspect(new TimedAspect(registry));
+
+        AsyncTimedService service = pf.getProxy();
+
+        GuardedResult guardedResult = new GuardedResult();
+        CompletableFuture<?> completableFuture = service.call(guardedResult).orTimeout(10, TimeUnit.MILLISECONDS);
+
+        assertThatThrownBy(completableFuture::join).isInstanceOf(CompletionException.class);
+
+        assertThat(registry.get("call")
+            .tag("class", getClass().getName() + "$AsyncTimedService")
+            .tag("method", "call")
+            .tag("extra", "tag")
+            .tag("exception", "TimeoutException")
+            .timer()
+            .count()).isEqualTo(1);
+    }
+
+    @Test
+    void timeMethodWithLongTaskTimerStopsWhenCallerCancelsTheReturnedFuture() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+
+        AspectJProxyFactory pf = new AspectJProxyFactory(new AsyncTimedService());
+        pf.addAspect(new TimedAspect(registry));
+
+        AsyncTimedService service = pf.getProxy();
+
+        GuardedResult guardedResult = new GuardedResult();
+        CompletableFuture<?> completableFuture = service.longCall(guardedResult);
+
+        assertThat(registry.find("longCall")
+            .tag("class", getClass().getName() + "$AsyncTimedService")
+            .tag("method", "longCall")
+            .tag("extra", "tag")
+            .longTaskTimer()
+            .activeTasks()).isEqualTo(1);
+
+        completableFuture.cancel(true);
+
+        assertThat(registry.get("longCall")
+            .tag("class", getClass().getName() + "$AsyncTimedService")
+            .tag("method", "longCall")
+            .tag("extra", "tag")
+            .longTaskTimer()
+            .activeTasks()).isEqualTo(0);
+    }
+
     static class AsyncTimedService {
 
         @Timed(value = "call", extraTags = { "extra", "tag" })
