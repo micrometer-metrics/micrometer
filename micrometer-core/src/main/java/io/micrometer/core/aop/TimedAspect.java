@@ -31,8 +31,11 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -242,8 +245,21 @@ public class TimedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage.whenComplete((res, throwable) -> record(pjp, result, timed, metricName, sample,
-                            getExceptionTag(throwable)));
+                    AtomicBoolean recorded = new AtomicBoolean();
+                    BiConsumer<@Nullable Object, @Nullable Throwable> recordOnce = (res, throwable) -> {
+                        if (recorded.compareAndSet(false, true)) {
+                            record(pjp, result, timed, metricName, sample, getExceptionTag(throwable));
+                        }
+                    };
+                    CompletionStage<?> timedStage = stage.whenComplete(recordOnce);
+                    if (timedStage instanceof CompletableFuture) {
+                        // The caller can complete or cancel the returned future (for example with cancel or
+                        // orTimeout) before the original stage completes. CompletableFuture then skips the action
+                        // registered on the original stage, so record when the returned future completes too. The
+                        // original stage is intentionally not completed or cancelled.
+                        alsoWhenComplete((CompletableFuture<?>) timedStage, recordOnce);
+                    }
+                    return timedStage;
                 }
             }
             catch (Throwable e) {
@@ -299,6 +315,14 @@ public class TimedAspect {
         return builder;
     }
 
+    // The future returned by whenComplete is a dependent stage whose value nothing here needs: the action only
+    // records the metric.
+    @SuppressWarnings("FutureReturnValueIgnored")
+    private static void alsoWhenComplete(CompletableFuture<?> future,
+            BiConsumer<@Nullable Object, @Nullable Throwable> action) {
+        future.whenComplete(action);
+    }
+
     private String getExceptionTag(@Nullable Throwable throwable) {
 
         if (throwable == null) {
@@ -326,7 +350,19 @@ public class TimedAspect {
                 }
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
-                    return stage.whenComplete((res, throwable) -> sample.ifPresent(this::stopTimer));
+                    AtomicBoolean stopped = new AtomicBoolean();
+                    BiConsumer<@Nullable Object, @Nullable Throwable> stopOnce = (res, throwable) -> {
+                        if (stopped.compareAndSet(false, true)) {
+                            sample.ifPresent(this::stopTimer);
+                        }
+                    };
+                    CompletionStage<?> timedStage = stage.whenComplete(stopOnce);
+                    if (timedStage instanceof CompletableFuture) {
+                        // Same reasoning as in processWithTimer: a caller that cancels or completes the returned
+                        // future would otherwise leave the long task sample running forever.
+                        alsoWhenComplete((CompletableFuture<?>) timedStage, stopOnce);
+                    }
+                    return timedStage;
                 }
             }
             catch (Throwable e) {
