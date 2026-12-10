@@ -254,19 +254,23 @@ public class CountedAspect {
                 else {
                     CompletionStage<?> stage = ((CompletionStage<?>) result);
                     AtomicBoolean recorded = new AtomicBoolean();
-                    BiConsumer<@Nullable Object, @Nullable Throwable> recordOnce = (res, throwable) -> {
+                    CompletionStage<?> countedStage = stage.whenComplete((res, throwable) -> {
                         if (recorded.compareAndSet(false, true)) {
                             recordCompletionResult(pjp, result, counted, throwable);
                         }
-                    };
-                    CompletionStage<?> countedStage = stage.whenComplete(recordOnce);
+                    });
                     if (countedStage instanceof CompletableFuture) {
                         // The caller can complete or cancel the returned future (e.g.
                         // with cancel or orTimeout) before the original stage completes.
                         // The action registered on the original stage is then skipped, so
                         // record when the returned future completes. The original stage
-                        // is intentionally not completed or cancelled.
-                        alsoWhenComplete((CompletableFuture<?>) countedStage, recordOnce);
+                        // is intentionally not completed or cancelled, and is not used as
+                        // the method result since it may not be completed yet.
+                        alsoWhenComplete((CompletableFuture<?>) countedStage, (res, throwable) -> {
+                            if (recorded.compareAndSet(false, true)) {
+                                recordCompletionResult(pjp, countedStage, counted, throwable);
+                            }
+                        });
                     }
                     return countedStage;
                 }

@@ -36,6 +36,7 @@ import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -900,7 +901,9 @@ class CountedAspectTest {
             CompletableFuture<String> source = new CompletableFuture<>();
             CompletableFuture<String> counted = service.counted(source).orTimeout(10, TimeUnit.MILLISECONDS);
 
+            // the counter is only registered once counted
             await().atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(MeterNotFoundException.class)
                 .untilAsserted(() -> assertThat(registry.get("work.counted")
                     .tag("result", "failure")
                     .tag("exception", "TimeoutException")
@@ -975,6 +978,7 @@ class CountedAspectTest {
                 .completeOnTimeout("fallback", 10, TimeUnit.MILLISECONDS);
 
             await().atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(MeterNotFoundException.class)
                 .untilAsserted(() -> assertThat(registry.get("work.counted")
                     .tag("result", "success")
                     .tag("exception", "none")
@@ -1019,7 +1023,7 @@ class CountedAspectTest {
                 assertThat(countingEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
                 // the returned future is not done yet: the source completion is counting
-                counted.cancel(true);
+                assertThat(counted.cancel(true)).isTrue();
 
                 releaseCounting.countDown();
                 assertThat(completer.get(5, TimeUnit.SECONDS)).isTrue();
@@ -1032,6 +1036,39 @@ class CountedAspectTest {
             assertThat(registry.get("work.counted").tag("result", "success").tag("exception", "none").counter().count())
                 .isEqualTo(1);
             assertThat(registry.find("work.counted").counters()).hasSize(1);
+        }
+
+        @Test
+        void meterTagOnMethodResultSeesCompletedFutureWhenCallerCompletesIt() throws Exception {
+            // the method result of these methods is a stage; this resolver unwraps it
+            ValueResolver joiningResolver = methodResult -> String
+                .valueOf(((CompletableFuture<?>) Objects.requireNonNull(methodResult)).join());
+            CountedAspect countedAspect = new CountedAspect(registry);
+            countedAspect.setMeterTagAnnotationHandler(new CountedMeterTagAnnotationHandler(aClass -> joiningResolver,
+                    aClass -> new SpelValueExpressionResolver()));
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncCountedService());
+            pf.addAspect(countedAspect);
+            PassThroughAsyncCountedService taggingService = pf.getProxy();
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = taggingService.tagged(source);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                // must not wait for the method's own future, which is still pending
+                Future<Boolean> completion = executor.submit(() -> counted.complete("from caller"));
+                assertThat(completion.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                // releases the resolver if it is waiting for the method's own future
+                source.complete("from method");
+                executor.shutdownNow();
+            }
+
+            assertThat(registry.get("work.counted.tagged")
+                .tag("value", "from caller")
+                .tag("result", "success")
+                .counter()
+                .count()).isEqualTo(1);
+            assertThat(registry.find("work.counted.tagged").counters()).hasSize(1);
         }
 
         @Test
@@ -1100,6 +1137,12 @@ class CountedAspectTest {
         @Counted("work.counted.minimal")
         CompletionStage<String> minimalStage(CompletionStage<String> stage) {
             return stage;
+        }
+
+        @Counted("work.counted.tagged")
+        @MeterTag(key = "value", resolver = ValueResolver.class)
+        CompletableFuture<String> tagged(CompletableFuture<String> future) {
+            return future;
         }
 
     }

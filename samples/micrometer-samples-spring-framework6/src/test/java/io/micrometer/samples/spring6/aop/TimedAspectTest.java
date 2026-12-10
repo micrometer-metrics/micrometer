@@ -28,6 +28,7 @@ import io.micrometer.core.instrument.distribution.CountAtBucket;
 import io.micrometer.core.instrument.distribution.DistributionStatisticConfig;
 import io.micrometer.core.instrument.distribution.ValueAtPercentile;
 import io.micrometer.core.instrument.distribution.pause.PauseDetector;
+import io.micrometer.core.instrument.search.MeterNotFoundException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.core.instrument.util.TimeUtils;
 import org.aspectj.lang.ProceedingJoinPoint;
@@ -41,6 +42,7 @@ import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -1211,7 +1213,9 @@ class TimedAspectTest {
             CompletableFuture<String> source = new CompletableFuture<>();
             CompletableFuture<String> timed = service.timed(source).orTimeout(10, TimeUnit.MILLISECONDS);
 
+            // the timer is only registered once recorded
             await().atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(MeterNotFoundException.class)
                 .untilAsserted(() -> assertThat(
                         registry.get("work.timer").tag("exception", "TimeoutException").timer().count())
                     .isEqualTo(1));
@@ -1230,6 +1234,7 @@ class TimedAspectTest {
                 .completeOnTimeout("fallback", 10, TimeUnit.MILLISECONDS);
 
             await().atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(MeterNotFoundException.class)
                 .untilAsserted(() -> assertThat(registry.get("work.timer").tag("exception", "none").timer().count())
                     .isEqualTo(1));
             assertThat(timed).isCompletedWithValue("fallback");
@@ -1329,7 +1334,7 @@ class TimedAspectTest {
                 assertThat(recordingEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
                 // the returned future is not done yet: the source completion is recording
-                timed.cancel(true);
+                assertThat(timed.cancel(true)).isTrue();
 
                 releaseRecording.countDown();
                 assertThat(completer.get(5, TimeUnit.SECONDS)).isTrue();
@@ -1341,6 +1346,63 @@ class TimedAspectTest {
 
             assertThat(registry.get("work.timer").tag("exception", "none").timer().count()).isEqualTo(1);
             assertThat(registry.find("work.timer").timers()).hasSize(1);
+        }
+
+        @Test
+        void meterTagOnMethodResultSeesCompletedFutureWhenCallerCompletesIt() throws Exception {
+            PassThroughAsyncTimedService taggingService = serviceJoiningMethodResultForMeterTag();
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = taggingService.tagged(source);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                // must not wait for the method's own future, which is still pending
+                Future<Boolean> completion = executor.submit(() -> timed.complete("from caller"));
+                assertThat(completion.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                // releases the resolver if it is waiting for the method's own future
+                source.complete("from method");
+                executor.shutdownNow();
+            }
+
+            assertThat(registry.get("work.tagged").tag("value", "from caller").tag("exception", "none").timer().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.tagged").timers()).hasSize(1);
+        }
+
+        @Test
+        void meterTagOnMethodResultDoesNotBlockWhenCallerCancelsFuture() throws Exception {
+            PassThroughAsyncTimedService taggingService = serviceJoiningMethodResultForMeterTag();
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> timed = taggingService.tagged(source);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                // must not wait for the method's own future, which is still pending
+                Future<Boolean> cancellation = executor.submit(() -> timed.cancel(true));
+                assertThat(cancellation.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                // releases the resolver if it is waiting for the method's own future
+                source.complete("from method");
+                executor.shutdownNow();
+            }
+
+            // join() on the cancelled future throws, so that tag is skipped (and logged)
+            assertThat(registry.get("work.tagged").tag("exception", "CancellationException").timer().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.tagged").timers()).hasSize(1);
+        }
+
+        private PassThroughAsyncTimedService serviceJoiningMethodResultForMeterTag() {
+            // the method result of these methods is a stage; this resolver unwraps it
+            ValueResolver joiningResolver = methodResult -> String
+                .valueOf(((CompletableFuture<?>) Objects.requireNonNull(methodResult)).join());
+            TimedAspect timedAspect = new TimedAspect(registry);
+            timedAspect.setMeterTagAnnotationHandler(new MeterTagAnnotationHandler(aClass -> joiningResolver,
+                    aClass -> new SpelValueExpressionResolver()));
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncTimedService());
+            pf.addAspect(timedAspect);
+            return pf.getProxy();
         }
 
         @Test
@@ -1401,6 +1463,12 @@ class TimedAspectTest {
         @Timed("work.minimal")
         CompletionStage<String> minimalStage(CompletionStage<String> stage) {
             return stage;
+        }
+
+        @Timed("work.tagged")
+        @MeterTag(key = "value", resolver = ValueResolver.class)
+        CompletableFuture<String> tagged(CompletableFuture<String> future) {
+            return future;
         }
 
     }
