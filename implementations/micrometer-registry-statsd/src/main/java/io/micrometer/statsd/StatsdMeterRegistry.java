@@ -101,6 +101,12 @@ public class StatsdMeterRegistry extends MeterRegistry {
 
     Disposable.Swap statsdConnection = Disposables.swap();
 
+    /**
+     * The most recent attempt to connect, including any retries waiting out their
+     * backoff. Kept so that {@link #stop()} can cancel it.
+     */
+    private final Disposable.Swap connecting = Disposables.swap();
+
     private @Nullable Channel flushableChannel;
 
     private Disposable.Swap meterPoller = Disposables.swap();
@@ -109,7 +115,11 @@ public class StatsdMeterRegistry extends MeterRegistry {
 
     private @Nullable Consumer<String> lineSink;
 
-    private static final AttributeKey<Boolean> CONNECTION_DISPOSED = AttributeKey.valueOf("doOnDisconnectCalled");
+    /**
+     * Set on a connection's channel by whoever first decides what happens after that
+     * connection disconnects. See {@link #claimDisconnect(Connection)}.
+     */
+    private static final AttributeKey<Boolean> DISCONNECT_CLAIMED = AttributeKey.valueOf("statsdDisconnectClaimed");
 
     public StatsdMeterRegistry(StatsdConfig config, Clock clock) {
         this(config, HierarchicalNameMapper.DEFAULT, clock);
@@ -265,8 +275,7 @@ public class StatsdMeterRegistry extends MeterRegistry {
                 .neverComplete()
                 .retryWhen(Retry.indefinitely().filter(throwable -> throwable instanceof PortUnreachableException)))
             .doOnDisconnected(connection -> {
-                Boolean connectionDisposed = connection.channel().attr(CONNECTION_DISPOSED).getAndSet(Boolean.TRUE);
-                if (connectionDisposed == null || !connectionDisposed) {
+                if (claimDisconnect(connection)) {
                     connectAndSubscribe(Objects.requireNonNull(udpClientReference.get()));
                 }
             });
@@ -281,13 +290,27 @@ public class StatsdMeterRegistry extends MeterRegistry {
             .port(statsdConfig.port())
             .handle((in, out) -> out.sendString(publisher).neverComplete())
             .doOnDisconnected(connection -> {
-                Boolean connectionDisposed = connection.channel().attr(CONNECTION_DISPOSED).getAndSet(Boolean.TRUE);
-                if (connectionDisposed == null || !connectionDisposed) {
+                if (claimDisconnect(connection)) {
                     connectAndSubscribe(Objects.requireNonNull(tcpClientReference.get()));
                 }
             });
         tcpClientReference.set(tcpClient);
         connectAndSubscribe(tcpClient);
+    }
+
+    /**
+     * Claim the decision of what to do after the given connection disconnects. Only the
+     * first caller for a connection gets {@code true}; the others must not reconnect.
+     * <p>
+     * This is needed for two reasons. Reactor Netty can call {@code doOnDisconnected}
+     * more than once for the same connection (#2177), which must not start more than one
+     * reconnect. And {@link #stop()} claims the disconnect it causes on purpose: the
+     * callback runs asynchronously and can run after {@link #start()} has been called
+     * again, at which point {@code started} no longer tells it that the disconnect was
+     * intentional.
+     */
+    private static boolean claimDisconnect(Connection connection) {
+        return !Boolean.TRUE.equals(connection.channel().attr(DISCONNECT_CLAIMED).getAndSet(Boolean.TRUE));
     }
 
     private void connectAndSubscribe(TcpClient tcpClient) {
@@ -309,7 +332,8 @@ public class StatsdMeterRegistry extends MeterRegistry {
     }
 
     private void retryReplaceClient(Mono<? extends Connection> connectMono) {
-        connectMono.retryWhen(Retry.backoff(Long.MAX_VALUE, Duration.ofSeconds(1)).maxBackoff(Duration.ofMinutes(1)))
+        Disposable connectAttempt = connectMono
+            .retryWhen(Retry.backoff(Long.MAX_VALUE, Duration.ofSeconds(1)).maxBackoff(Duration.ofMinutes(1)))
             .subscribe(connection -> {
                 this.flushableChannel = connection.channel();
                 this.statsdConnection.replace(connection);
@@ -318,6 +342,7 @@ public class StatsdMeterRegistry extends MeterRegistry {
                 // meter types
                 startPolling();
             });
+        this.connecting.update(connectAttempt);
     }
 
     private void startPolling() {
@@ -326,11 +351,22 @@ public class StatsdMeterRegistry extends MeterRegistry {
 
     public void stop() {
         if (started.compareAndSet(true, false)) {
+            // cancel an attempt to connect that is still in progress or waiting to retry,
+            // so it cannot connect after this registry is stopped (or started again)
+            if (connecting.get() != null) {
+                connecting.get().dispose();
+            }
             if (this.flushableChannel != null) {
                 this.flushableChannel.flush();
             }
-            if (statsdConnection.get() != null) {
-                statsdConnection.get().dispose();
+            Disposable connection = statsdConnection.get();
+            if (connection != null) {
+                if (connection instanceof Connection) {
+                    // we are disconnecting on purpose; the disconnect callback must not
+                    // reconnect
+                    claimDisconnect((Connection) connection);
+                }
+                connection.dispose();
             }
             if (meterPoller.get() != null) {
                 meterPoller.get().dispose();

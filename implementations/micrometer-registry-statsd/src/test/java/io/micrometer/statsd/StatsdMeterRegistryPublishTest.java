@@ -217,6 +217,71 @@ class StatsdMeterRegistryPublishTest {
 
     @ParameterizedTest
     @EnumSource
+    @Issue("#8307")
+    void stopAndImmediatelyStartMeterRegistryDoesNotSendLinesMoreThanOnce(StatsdProtocol protocol)
+            throws InterruptedException {
+        skipUdsTestOnWindows(protocol);
+        DisposableChannel server = startServer(protocol, 0, new CountDownLatch(0));
+        final int port = getPort(server, protocol);
+
+        StatsdMeterRegistry meterRegistry = new StatsdMeterRegistry(getUnbufferedConfig(protocol, port), Clock.SYSTEM);
+        startRegistryAndWaitForClient(meterRegistry);
+        Counter counter = Counter.builder("my.counter").register(meterRegistry);
+        Disposable connectionBeforeRestart = meterRegistry.statsdConnection.get();
+
+        // unlike in stopAndStartMeterRegistrySendsMetrics, do not wait for the
+        // disconnect from stop() to be fully processed before starting again
+        meterRegistry.stop();
+        meterRegistry.start();
+        await().until(() -> meterRegistry.statsdConnection.get() != connectionBeforeRestart
+                && !clientIsDisposed(meterRegistry));
+        // leave time for a stale reconnect to complete before sending anything
+        Thread.sleep(500);
+
+        counter.increment();
+        await().until(() -> serverMetricReadCount.get() >= 1);
+        // a second connection would send the same line again; give it time to show up
+        await().during(Duration.ofMillis(500))
+            .atMost(Duration.ofSeconds(5))
+            .until(() -> serverMetricReadCount.get() == 1);
+
+        meterRegistry.close();
+        server.disposeNow();
+    }
+
+    @Test
+    @Issue("#8307")
+    void stopAndStartWhileBackendDownDoesNotLeaveStaleConnectAttemptRunning() throws InterruptedException {
+        // start a server to secure an open port, then take it down
+        DisposableChannel server = startServer(StatsdProtocol.TCP, 0, new CountDownLatch(0));
+        final int port = getPort(server, StatsdProtocol.TCP);
+        server.disposeNow();
+
+        StatsdMeterRegistry meterRegistry = new StatsdMeterRegistry(getUnbufferedConfig(StatsdProtocol.TCP, port),
+                Clock.SYSTEM);
+        Counter counter = Counter.builder("my.counter").register(meterRegistry);
+        // the first connection attempt fails and the next attempt waits out a backoff
+        Thread.sleep(300);
+        meterRegistry.stop();
+        meterRegistry.start();
+
+        server = startServer(StatsdProtocol.TCP, port, new CountDownLatch(0));
+        await().atMost(Duration.ofSeconds(20)).until(() -> !clientIsDisposed(meterRegistry));
+        // an attempt left over from before the restart would connect by its next retry
+        Thread.sleep(3000);
+
+        counter.increment();
+        await().until(() -> serverMetricReadCount.get() >= 1);
+        await().during(Duration.ofMillis(500))
+            .atMost(Duration.ofSeconds(5))
+            .until(() -> serverMetricReadCount.get() == 1);
+
+        meterRegistry.close();
+        server.disposeNow();
+    }
+
+    @ParameterizedTest
+    @EnumSource
     void whenBackendInitiallyDown_metricsSentAfterBackendStarts(StatsdProtocol protocol) throws InterruptedException {
         skipUdsTestOnWindows(protocol);
         AtomicInteger writeCount = new AtomicInteger();
