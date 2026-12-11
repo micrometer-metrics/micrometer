@@ -366,11 +366,13 @@ public class StatsdMeterRegistry extends MeterRegistry {
         if (started.compareAndSet(true, false)) {
             // cancel an attempt to connect that is still in progress or waiting to retry,
             // so it cannot connect after this registry is stopped (or started again)
-            if (connecting.get() != null) {
-                connecting.get().dispose();
+            Disposable connectAttempt = connecting.get();
+            if (connectAttempt != null) {
+                connectAttempt.dispose();
             }
-            if (lineSinkSubscription.get() != null) {
-                lineSinkSubscription.get().dispose();
+            Disposable lineSinkSub = lineSinkSubscription.get();
+            if (lineSinkSub != null) {
+                lineSinkSub.dispose();
             }
             if (this.flushableChannel != null) {
                 this.flushableChannel.flush();
@@ -384,8 +386,9 @@ public class StatsdMeterRegistry extends MeterRegistry {
                 }
                 connection.dispose();
             }
-            if (meterPoller.get() != null) {
-                meterPoller.get().dispose();
+            Disposable poller = meterPoller.get();
+            if (poller != null) {
+                poller.dispose();
             }
         }
     }
