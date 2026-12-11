@@ -494,8 +494,6 @@ subprojects {
                         'io.micrometer.core.instrument.binder.okhttp3.OkHttpContext#getState()',
                         'io.micrometer.core.instrument.binder.okhttp3.OkHttpContext#setState(io.micrometer.core.instrument.binder.okhttp3.OkHttpObservationInterceptor$CallState)'
                     ]
-
-                    onlyIf { compatibleVersion != 'SKIP' }
                 }
 
                 tasks.check.dependsOn(japicmp)
