@@ -257,7 +257,7 @@ class StatsdMeterRegistryPublishTest {
         meterRegistry.stop();
         meterRegistry.start();
         await().until(() -> meterRegistry.statsdConnection.get() != connectionBeforeRestart
-                && !clientIsDisposed(meterRegistry));
+                && isClientReady(meterRegistry));
         // leave time for a stale reconnect to complete before sending anything
         Thread.sleep(500);
 
@@ -294,7 +294,7 @@ class StatsdMeterRegistryPublishTest {
         meterRegistry.start();
 
         server = startServer(protocol, port, new CountDownLatch(0));
-        await().atMost(Duration.ofSeconds(10)).until(() -> !clientIsDisposed(meterRegistry));
+        await().atMost(Duration.ofSeconds(10)).until(() -> isClientReady(meterRegistry));
 
         // An attempt left over from before the restart retries after a backoff of 1
         // second with up to 50% jitter, and would then connect since the backend is up.
