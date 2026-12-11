@@ -29,7 +29,10 @@ import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.reflect.Method;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 /**
@@ -161,7 +164,22 @@ public class ObservedAspect {
             Object result = pjp.proceed();
             if (result != null && CompletionStage.class.isAssignableFrom(method.getReturnType())) {
                 CompletionStage<?> stage = (CompletionStage<?>) result;
-                return stage.whenComplete((res, error) -> stopObservation(observation, pjp, res, error));
+                AtomicBoolean stopped = new AtomicBoolean();
+                BiConsumer<@Nullable Object, @Nullable Throwable> stopOnce = (res, error) -> {
+                    if (stopped.compareAndSet(false, true)) {
+                        stopObservation(observation, pjp, res, error);
+                    }
+                };
+                CompletionStage<?> observedStage = stage.whenComplete(stopOnce);
+                if (observedStage instanceof CompletableFuture) {
+                    // The caller can complete or cancel the returned future (e.g. with
+                    // cancel or orTimeout) before the original stage completes. The
+                    // action registered on the original stage is then skipped, so stop
+                    // the observation when the returned future completes. The original
+                    // stage is intentionally not completed or cancelled.
+                    alsoWhenComplete((CompletableFuture<?>) observedStage, stopOnce);
+                }
+                return observedStage;
             }
             stopObservation(observation, pjp, result, null);
             return result;
@@ -170,6 +188,13 @@ public class ObservedAspect {
             stopObservation(observation, pjp, null, error);
             throw error;
         }
+    }
+
+    // Nothing needs the dependent future: the action only stops the observation.
+    @SuppressWarnings("FutureReturnValueIgnored")
+    private static void alsoWhenComplete(CompletableFuture<?> future,
+            BiConsumer<@Nullable Object, @Nullable Throwable> action) {
+        future.whenComplete(action);
     }
 
     private Class<?> getDeclaringClass(ProceedingJoinPoint pjp) {

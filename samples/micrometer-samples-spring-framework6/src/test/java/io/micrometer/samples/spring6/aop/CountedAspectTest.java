@@ -34,12 +34,24 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 
+import java.lang.reflect.Proxy;
+import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Unit tests for the {@link CountedAspect} aspect.
@@ -842,6 +854,295 @@ class CountedAspectTest {
                 return value2;
             }
 
+        }
+
+    }
+
+    @Nested
+    @Issue("#8311")
+    class CallerCompletedCompletionStageTests {
+
+        private SimpleMeterRegistry registry;
+
+        private PassThroughAsyncCountedService service;
+
+        @BeforeEach
+        void setUp() {
+            registry = new SimpleMeterRegistry();
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncCountedService());
+            pf.addAspect(new CountedAspect(registry));
+            service = pf.getProxy();
+        }
+
+        @Test
+        void counterRecordsFailureWhenCallerCancelsFuture() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = service.counted(source);
+
+            assertThat(counted.cancel(true)).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.get("work.counted")
+                .tag("result", "failure")
+                .tag("exception", "CancellationException")
+                .counter()
+                .count()).isEqualTo(1);
+
+            source.complete("late");
+            assertThat(registry.get("work.counted")
+                .tag("result", "failure")
+                .tag("exception", "CancellationException")
+                .counter()
+                .count()).isEqualTo(1);
+            assertThat(registry.find("work.counted").tag("result", "success").counter()).isNull();
+        }
+
+        @Test
+        void counterRecordsFailureWhenCallerTimesOutFuture() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = service.counted(source).orTimeout(10, TimeUnit.MILLISECONDS);
+
+            // the counter is only registered once counted
+            await().atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(MeterNotFoundException.class)
+                .untilAsserted(() -> assertThat(registry.get("work.counted")
+                    .tag("result", "failure")
+                    .tag("exception", "TimeoutException")
+                    .counter()
+                    .count()).isEqualTo(1));
+            assertThat(counted).isCompletedExceptionally();
+            assertThat(source).isNotDone();
+
+            source.complete("late");
+            assertThat(registry.get("work.counted")
+                .tag("result", "failure")
+                .tag("exception", "TimeoutException")
+                .counter()
+                .count()).isEqualTo(1);
+            assertThat(registry.find("work.counted").tag("result", "success").counter()).isNull();
+        }
+
+        @Test
+        void counterRecordsSuccessWhenCallerCompletesDirectly() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = service.counted(source);
+
+            assertThat(counted.complete("manual")).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.get("work.counted").tag("result", "success").tag("exception", "none").counter().count())
+                .isEqualTo(1);
+
+            source.completeExceptionally(new IllegalStateException("late"));
+            assertThat(registry.get("work.counted").tag("result", "success").tag("exception", "none").counter().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.counted").tag("result", "failure").counter()).isNull();
+        }
+
+        @Test
+        void counterRecordsFailureWhenCallerCompletesExceptionallyWithFailuresOnly() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = service.countedFailuresOnly(source);
+
+            assertThat(counted.completeExceptionally(new IllegalStateException("caller"))).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.get("work.counted.failures")
+                .tag("result", "failure")
+                .tag("exception", "IllegalStateException")
+                .counter()
+                .count()).isEqualTo(1);
+
+            source.complete("late");
+            assertThat(registry.get("work.counted.failures")
+                .tag("result", "failure")
+                .tag("exception", "IllegalStateException")
+                .counter()
+                .count()).isEqualTo(1);
+        }
+
+        @Test
+        void counterRespectsRecordFailuresOnlyWhenCallerCompletesDirectly() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = service.countedFailuresOnly(source);
+
+            assertThat(counted.complete("manual")).isTrue();
+            assertThat(source).isNotDone();
+            assertThat(registry.find("work.counted.failures").counter()).isNull();
+
+            source.completeExceptionally(new IllegalStateException("late"));
+            assertThat(registry.find("work.counted.failures").counter()).isNull();
+        }
+
+        @Test
+        void counterRecordsSuccessWhenCallerCompletesOnTimeout() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = service.counted(source)
+                .completeOnTimeout("fallback", 10, TimeUnit.MILLISECONDS);
+
+            await().atMost(Duration.ofSeconds(5))
+                .ignoreExceptionsInstanceOf(MeterNotFoundException.class)
+                .untilAsserted(() -> assertThat(registry.get("work.counted")
+                    .tag("result", "success")
+                    .tag("exception", "none")
+                    .counter()
+                    .count()).isEqualTo(1));
+            assertThat(counted).isCompletedWithValue("fallback");
+            assertThat(source).isNotDone();
+
+            source.completeExceptionally(new IllegalStateException("late"));
+            assertThat(registry.get("work.counted").tag("result", "success").tag("exception", "none").counter().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.counted").tag("result", "failure").counter()).isNull();
+        }
+
+        @Test
+        void counterCountsOnlyOnceWhenCallerCancelsWhileCounting() throws Exception {
+            CountDownLatch countingEntered = new CountDownLatch(1);
+            CountDownLatch releaseCounting = new CountDownLatch(1);
+            AtomicBoolean blockNextCounting = new AtomicBoolean();
+            // the tags are resolved while counting, so this blocks the first counting
+            Function<ProceedingJoinPoint, Iterable<Tag>> blockingTags = pjp -> {
+                if (blockNextCounting.compareAndSet(true, false)) {
+                    countingEntered.countDown();
+                    try {
+                        releaseCounting.await(5, TimeUnit.SECONDS);
+                    }
+                    catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return Tags.empty();
+            };
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncCountedService());
+            pf.addAspect(new CountedAspect(registry, blockingTags));
+            PassThroughAsyncCountedService blockingService = pf.getProxy();
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = blockingService.counted(source);
+            blockNextCounting.set(true);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                Future<Boolean> completer = executor.submit(() -> source.complete("result"));
+                assertThat(countingEntered.await(5, TimeUnit.SECONDS)).isTrue();
+
+                // the returned future is not done yet: the source completion is counting
+                assertThat(counted.cancel(true)).isTrue();
+
+                releaseCounting.countDown();
+                assertThat(completer.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                releaseCounting.countDown();
+                executor.shutdownNow();
+            }
+
+            assertThat(registry.get("work.counted").tag("result", "success").tag("exception", "none").counter().count())
+                .isEqualTo(1);
+            assertThat(registry.find("work.counted").counters()).hasSize(1);
+        }
+
+        @Test
+        void meterTagOnMethodResultSeesCompletedFutureWhenCallerCompletesIt() throws Exception {
+            // the method result of these methods is a stage; this resolver unwraps it
+            ValueResolver joiningResolver = methodResult -> String
+                .valueOf(((CompletableFuture<?>) Objects.requireNonNull(methodResult)).join());
+            CountedAspect countedAspect = new CountedAspect(registry);
+            countedAspect.setMeterTagAnnotationHandler(new CountedMeterTagAnnotationHandler(aClass -> joiningResolver,
+                    aClass -> new SpelValueExpressionResolver()));
+            AspectJProxyFactory pf = new AspectJProxyFactory(new PassThroughAsyncCountedService());
+            pf.addAspect(countedAspect);
+            PassThroughAsyncCountedService taggingService = pf.getProxy();
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletableFuture<String> counted = taggingService.tagged(source);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            try {
+                // must not wait for the method's own future, which is still pending
+                Future<Boolean> completion = executor.submit(() -> counted.complete("from caller"));
+                assertThat(completion.get(5, TimeUnit.SECONDS)).isTrue();
+            }
+            finally {
+                // releases the resolver if it is waiting for the method's own future
+                source.complete("from method");
+                executor.shutdownNow();
+            }
+
+            assertThat(registry.get("work.counted.tagged")
+                .tag("value", "from caller")
+                .tag("result", "success")
+                .counter()
+                .count()).isEqualTo(1);
+            assertThat(registry.find("work.counted.tagged").counters()).hasSize(1);
+        }
+
+        @Test
+        void minimalCompletionStageStillRecords() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            CompletionStage<String> counted = service.minimalStage(source.minimalCompletionStage());
+            assertThat(registry.find("work.counted.minimal").counter()).isNull();
+
+            source.complete("ok");
+            assertThat(counted.toCompletableFuture()).isCompletedWithValue("ok");
+            assertThat(registry.get("work.counted.minimal")
+                .tag("result", "success")
+                .tag("exception", "none")
+                .counter()
+                .count()).isEqualTo(1);
+        }
+
+        @Test
+        void nonCompletableFutureCompletionStageRegistersWhenCompleteOnceAndRecords() {
+            CompletableFuture<String> source = new CompletableFuture<>();
+            AtomicInteger whenCompleteCalls = new AtomicInteger();
+            CompletionStage<String> nonCfStage = newCountingStage(source, whenCompleteCalls);
+
+            CompletionStage<String> counted = service.minimalStage(nonCfStage);
+            assertThat((Object) counted).isNotInstanceOf(CompletableFuture.class);
+            assertThat(whenCompleteCalls).hasValue(1);
+            assertThat(registry.find("work.counted.minimal").counter()).isNull();
+
+            source.complete("ok");
+            assertThat(counted.toCompletableFuture()).isCompletedWithValue("ok");
+            assertThat(registry.get("work.counted.minimal")
+                .tag("result", "success")
+                .tag("exception", "none")
+                .counter()
+                .count()).isEqualTo(1);
+        }
+
+        @SuppressWarnings("unchecked")
+        private CompletionStage<String> newCountingStage(CompletionStage<String> delegate,
+                AtomicInteger whenCompleteCalls) {
+            return (CompletionStage<String>) Proxy.newProxyInstance(CompletionStage.class.getClassLoader(),
+                    new Class<?>[] { CompletionStage.class }, (proxy, method, args) -> {
+                        if ("whenComplete".equals(method.getName())) {
+                            whenCompleteCalls.incrementAndGet();
+                            CompletionStage<String> next = (CompletionStage<String>) method.invoke(delegate, args);
+                            return newCountingStage(next, whenCompleteCalls);
+                        }
+                        return method.invoke(delegate, args);
+                    });
+        }
+
+    }
+
+    static class PassThroughAsyncCountedService {
+
+        @Counted("work.counted")
+        CompletableFuture<String> counted(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Counted(value = "work.counted.failures", recordFailuresOnly = true)
+        CompletableFuture<String> countedFailuresOnly(CompletableFuture<String> future) {
+            return future;
+        }
+
+        @Counted("work.counted.minimal")
+        CompletionStage<String> minimalStage(CompletionStage<String> stage) {
+            return stage;
+        }
+
+        @Counted("work.counted.tagged")
+        @MeterTag(key = "value", resolver = ValueResolver.class)
+        CompletableFuture<String> tagged(CompletableFuture<String> future) {
+            return future;
         }
 
     }
