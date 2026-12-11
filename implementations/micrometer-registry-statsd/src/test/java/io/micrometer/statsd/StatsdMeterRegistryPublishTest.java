@@ -271,26 +271,40 @@ class StatsdMeterRegistryPublishTest {
         server.disposeNow();
     }
 
-    @Test
+    // UDP is not covered: connecting a UDP client does not fail while the backend is
+    // down, so there is no connect attempt waiting to retry
+    @ParameterizedTest
+    @EnumSource(value = StatsdProtocol.class, names = { "TCP", "UDS_DATAGRAM" })
     @Issue("#8307")
-    void stopAndStartWhileBackendDownDoesNotLeaveStaleConnectAttemptRunning() throws InterruptedException {
-        // start a server to secure an open port, then take it down
-        DisposableChannel server = startServer(StatsdProtocol.TCP, 0, new CountDownLatch(0));
-        final int port = getPort(server, StatsdProtocol.TCP);
+    void stopAndStartWhileBackendDownDoesNotLeaveStaleConnectAttemptRunning(StatsdProtocol protocol)
+            throws InterruptedException {
+        skipUdsTestOnWindows(protocol);
+        // start a server to secure an open port (or socket path), then take it down
+        DisposableChannel server = startServer(protocol, 0, new CountDownLatch(0));
+        final int port = getPort(server, protocol);
         server.disposeNow();
 
-        StatsdMeterRegistry meterRegistry = new StatsdMeterRegistry(getUnbufferedConfig(StatsdProtocol.TCP, port),
-                Clock.SYSTEM);
+        long constructedAt = System.nanoTime();
+        StatsdMeterRegistry meterRegistry = new StatsdMeterRegistry(getUnbufferedConfig(protocol, port), Clock.SYSTEM);
         Counter counter = Counter.builder("my.counter").register(meterRegistry);
-        // the first connection attempt fails and the next attempt waits out a backoff
-        Thread.sleep(300);
+        // restart while the first connection attempt is failing or waiting out its
+        // backoff
         meterRegistry.stop();
         meterRegistry.start();
 
-        server = startServer(StatsdProtocol.TCP, port, new CountDownLatch(0));
+        server = startServer(protocol, port, new CountDownLatch(0));
         await().atMost(Duration.ofSeconds(20)).until(() -> !clientIsDisposed(meterRegistry));
-        // an attempt left over from before the restart would connect by its next retry
-        Thread.sleep(3000);
+
+        // An attempt left over from before the restart retries after a backoff of 1
+        // second
+        // with up to 50% jitter, and would then connect since the backend is up. Wait
+        // until
+        // that can no longer be pending (with a margin) before checking that it did not.
+        Duration sinceConstruction = Duration.ofNanos(System.nanoTime() - constructedAt);
+        Duration remaining = Duration.ofSeconds(2).minus(sinceConstruction);
+        if (!remaining.isNegative()) {
+            Thread.sleep(remaining.toMillis());
+        }
 
         counter.increment();
         await().until(() -> serverMetricReadCount.get() >= 1);
