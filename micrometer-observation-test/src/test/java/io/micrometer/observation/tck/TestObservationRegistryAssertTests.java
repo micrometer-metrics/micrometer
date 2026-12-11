@@ -27,6 +27,10 @@ import org.junit.jupiter.api.Test;
 import org.opentest4j.AssertionFailedError;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.BDDAssertions.*;
@@ -179,6 +183,72 @@ class TestObservationRegistryAssertTests {
     @Test
     void should_not_fail_when_there_are_no_observations() {
         thenNoException().isThrownBy(() -> assertThat(registry).doesNotHaveAnyObservation());
+    }
+
+    @Test
+    void should_not_fail_when_there_are_no_invalid_observations() {
+        Observation.createNotStarted("foo", registry).start().stop();
+
+        thenNoException().isThrownBy(() -> assertThat(registry).doesNotHaveAnyInvalidObservations()
+            .hasSingleObservationThat()
+            .hasBeenStopped());
+    }
+
+    @Test
+    void should_fail_when_invalid_observation_is_swallowed_in_completable_future_callback() {
+        Observation observation = Observation.start("foo", registry);
+        observation.stop();
+
+        CompletableFuture<String> source = new CompletableFuture<>();
+        CompletableFuture<String> dependent = source.whenComplete((result, error) -> observation.stop());
+        source.complete("ok");
+        then(dependent).isCompletedExceptionally();
+
+        thenThrownBy(() -> assertThat(registry).doesNotHaveAnyInvalidObservations()).isInstanceOf(AssertionError.class)
+            .hasMessageContaining("Expected no invalid observations, but found <1>:")
+            .hasMessageContaining("Invalid stop: Observation 'foo' has already been stopped")
+            .hasMessageContaining("START:")
+            .hasMessageContaining("STOP:");
+    }
+
+    @Test
+    void should_fail_with_all_invalid_observations_recorded_in_executor_tasks() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Observation first = Observation.start("first", registry);
+            first.stop();
+            Observation second = Observation.start("second", registry);
+            second.stop();
+
+            executor.execute(first::stop);
+            executor.execute(() -> second.error(new RuntimeException("boom")));
+            executor.shutdown();
+            then(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+        finally {
+            executor.shutdownNow();
+        }
+
+        thenThrownBy(() -> assertThat(registry).doesNotHaveAnyInvalidObservations()).isInstanceOf(AssertionError.class)
+            .hasMessageContaining("Expected no invalid observations, but found <2>:")
+            .hasMessageContaining("Invalid stop: Observation 'first' has already been stopped")
+            .hasMessageContaining("Invalid error signal: Observation 'second' has already been stopped");
+    }
+
+    @Test
+    void should_clear_recorded_invalid_observations_when_registry_is_cleared() {
+        CompletableFuture<String> source = new CompletableFuture<>();
+        Observation observation = Observation.start("foo", registry);
+        observation.stop();
+        CompletableFuture<String> dependent = source.whenComplete((result, error) -> observation.stop());
+        source.complete("ok");
+        then(dependent).isCompletedExceptionally();
+
+        thenThrownBy(() -> assertThat(registry).doesNotHaveAnyInvalidObservations()).isInstanceOf(AssertionError.class);
+
+        registry.clear();
+
+        thenNoException().isThrownBy(() -> assertThat(registry).doesNotHaveAnyInvalidObservations());
     }
 
     @Test
