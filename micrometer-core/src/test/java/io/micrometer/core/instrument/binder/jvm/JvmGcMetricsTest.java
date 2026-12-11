@@ -21,6 +21,7 @@ import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.lang.ArchRule;
 import io.micrometer.core.Issue;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.binder.jvm.JvmGcMetrics.GcMetricsNotificationListener;
@@ -35,10 +36,12 @@ import javax.management.ListenerNotFoundException;
 import javax.management.Notification;
 import javax.management.NotificationEmitter;
 import javax.management.NotificationListener;
+import java.lang.ref.WeakReference;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryManagerMXBean;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -222,6 +225,165 @@ class JvmGcMetricsTest {
         }
         finally {
             notificationListenerCleanUpRunnables.forEach(Runnable::run);
+        }
+    }
+
+    @Test
+    @Issue("gh-3601")
+    void gaugesStayAvailableWhenBoundToMultipleRegistries() {
+        SimpleMeterRegistry other = new SimpleMeterRegistry();
+        binder.bindTo(registry);
+        binder.bindTo(other);
+
+        // The gauges reference their state weakly: collect until a weakly referenced
+        // object is gone, so state that only the gauges referenced would be too.
+        WeakReference<Object> sentinel = new WeakReference<>(new Object());
+        await().atMost(5, TimeUnit.SECONDS).until(() -> {
+            System.gc();
+            return sentinel.get() == null;
+        });
+
+        for (MeterRegistry bound : Arrays.asList(registry, other)) {
+            assertThat(bound.get("jvm.gc.live.data.size").gauge().value()).isNotNaN();
+            assertThat(bound.get("jvm.gc.max.data.size").gauge().value()).isPositive();
+        }
+    }
+
+    @Test
+    @Issue("gh-3601")
+    void countersUpdatedInEveryRegistry() {
+        SimpleMeterRegistry other = new SimpleMeterRegistry();
+        binder.bindTo(registry);
+        binder.bindTo(other);
+
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
+            System.gc();
+            for (MeterRegistry bound : Arrays.asList(registry, other)) {
+                assertThat(bound.get("jvm.gc.memory.allocated").counter().count()).isPositive();
+                assertThat(gcTimerCount(bound)).isPositive();
+            }
+        });
+    }
+
+    @Test
+    @Issue("gh-3601")
+    void everyBindingCountsTheSameDeltas() throws InterruptedException {
+        SimpleMeterRegistry other = new SimpleMeterRegistry();
+        SimpleMeterRegistry alone = new SimpleMeterRegistry();
+        binder.bindTo(registry);
+        binder.bindTo(other);
+        JvmGcMetrics reference = new JvmGcMetrics(DEFAULT_TAGS);
+        reference.bindTo(alone);
+        // Detach every listener from the JVM, then replay the same notifications to each.
+        binder.close();
+        reference.close();
+        List<Notification> notifications = captureGcNotifications();
+        List<GcMetricsNotificationListener> listeners = new ArrayList<>(binder.gcNotificationListeners);
+        listeners.add(reference.gcNotificationListener);
+        assertThat(listeners).hasSize(3);
+
+        // The first pass aligns the allocation pool state of the listeners, which real
+        // notifications before close may have left apart; the second pass is compared.
+        replay(notifications, listeners);
+        double[] allocatedBefore = allocated(registry, other, alone);
+        double[] promotedBefore = promoted(registry, other, alone);
+        replay(notifications, listeners);
+        double[] allocatedAfter = allocated(registry, other, alone);
+        double[] promotedAfter = promoted(registry, other, alone);
+
+        double expectedAllocated = allocatedAfter[2] - allocatedBefore[2];
+        assertThat(allocatedAfter[0] - allocatedBefore[0]).isEqualTo(expectedAllocated);
+        assertThat(allocatedAfter[1] - allocatedBefore[1]).isEqualTo(expectedAllocated);
+        double expectedPromoted = promotedAfter[2] - promotedBefore[2];
+        assertThat(promotedAfter[0] - promotedBefore[0]).isEqualTo(expectedPromoted);
+        assertThat(promotedAfter[1] - promotedBefore[1]).isEqualTo(expectedPromoted);
+    }
+
+    @Test
+    @Issue("gh-3601")
+    void closeRemovesTheListenerOfEveryBinding() throws InterruptedException {
+        SimpleMeterRegistry other = new SimpleMeterRegistry();
+        binder.bindTo(registry);
+        binder.bindTo(other);
+        binder.close();
+        long countBefore = gcTimerCount(registry);
+        long otherCountBefore = gcTimerCount(other);
+
+        // A binder that stays open shows when a collection after close has been notified.
+        SimpleMeterRegistry witness = new SimpleMeterRegistry();
+        JvmGcMetrics open = new JvmGcMetrics();
+        open.bindTo(witness);
+        try {
+            await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
+                System.gc();
+                assertThat(gcTimerCount(witness)).isPositive();
+            });
+            // give the notification time to reach any listener close left behind
+            Thread.sleep(100);
+            assertThat(gcTimerCount(registry)).isEqualTo(countBefore);
+            assertThat(gcTimerCount(other)).isEqualTo(otherCountBefore);
+        }
+        finally {
+            open.close();
+        }
+    }
+
+    private static long gcTimerCount(MeterRegistry registry) {
+        return registry.find("jvm.gc.pause").timers().stream().mapToLong(Timer::count).sum()
+                + registry.find("jvm.gc.concurrent.phase.time").timers().stream().mapToLong(Timer::count).sum();
+    }
+
+    private static void replay(List<Notification> notifications, List<GcMetricsNotificationListener> listeners) {
+        for (Notification notification : notifications) {
+            for (GcMetricsNotificationListener listener : listeners) {
+                listener.handleNotification(notification, new Object());
+            }
+        }
+    }
+
+    private static double[] allocated(MeterRegistry... registries) {
+        return Arrays.stream(registries).mapToDouble(r -> r.get("jvm.gc.memory.allocated").counter().count()).toArray();
+    }
+
+    private static double[] promoted(MeterRegistry... registries) {
+        return Arrays.stream(registries).mapToDouble(r -> {
+            io.micrometer.core.instrument.Counter promoted = r.find("jvm.gc.memory.promoted").counter();
+            return promoted == null ? 0 : promoted.count();
+        }).toArray();
+    }
+
+    /**
+     * Captures the notifications of a {@code System.gc()} with a listener of its own.
+     */
+    private static List<Notification> captureGcNotifications() throws InterruptedException {
+        NotificationCapturingListener capturingListener = new NotificationCapturingListener();
+        Collection<Runnable> cleanUp = new ArrayList<>();
+        for (GarbageCollectorMXBean gcBean : ManagementFactory.getGarbageCollectorMXBeans()) {
+            if (!(gcBean instanceof NotificationEmitter)) {
+                continue;
+            }
+            NotificationEmitter notificationEmitter = (NotificationEmitter) gcBean;
+            notificationEmitter.addNotificationListener(capturingListener, notification -> notification.getType()
+                .equals(GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION), null);
+            cleanUp.add(() -> {
+                try {
+                    notificationEmitter.removeNotificationListener(capturingListener);
+                }
+                catch (ListenerNotFoundException ignore) {
+                    // best effort listener removal
+                }
+            });
+        }
+        try {
+            System.gc();
+            // as in sizeMetricsNotSetToZero: give the notifications time to arrive
+            Thread.sleep(100);
+            List<Notification> notifications = new ArrayList<>(capturingListener.getNotifications());
+            assertThat(notifications).isNotEmpty();
+            return notifications;
+        }
+        finally {
+            cleanUp.forEach(Runnable::run);
         }
     }
 
