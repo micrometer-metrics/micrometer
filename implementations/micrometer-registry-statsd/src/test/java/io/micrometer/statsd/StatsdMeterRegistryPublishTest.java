@@ -255,8 +255,8 @@ class StatsdMeterRegistryPublishTest {
         // disconnect from stop() to be fully processed before starting again
         meterRegistry.stop();
         meterRegistry.start();
-        await().until(() -> meterRegistry.statsdConnection.get() != connectionBeforeRestart
-                && isClientReady(meterRegistry));
+        await().until(
+                () -> meterRegistry.statsdConnection.get() != connectionBeforeRestart && isClientReady(meterRegistry));
         // leave time for a stale reconnect to complete before sending anything
         Thread.sleep(500);
 
