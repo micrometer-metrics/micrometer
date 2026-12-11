@@ -274,13 +274,13 @@ class JvmGcMetricsTest {
         binder.bindTo(other);
         JvmGcMetrics reference = new JvmGcMetrics(DEFAULT_TAGS);
         reference.bindTo(alone);
+        List<GcMetricsNotificationListener> listeners = new ArrayList<>(binder.gcNotificationListeners);
+        listeners.addAll(reference.gcNotificationListeners);
+        assertThat(listeners).hasSize(3);
         // Detach every listener from the JVM, then replay the same notifications to each.
         binder.close();
         reference.close();
         List<Notification> notifications = captureGcNotifications();
-        List<GcMetricsNotificationListener> listeners = new ArrayList<>(binder.gcNotificationListeners);
-        listeners.add(reference.gcNotificationListener);
-        assertThat(listeners).hasSize(3);
 
         // The first pass aligns the allocation pool state of the listeners, which real
         // notifications before close may have left apart; the second pass is compared.
@@ -306,6 +306,7 @@ class JvmGcMetricsTest {
         binder.bindTo(registry);
         binder.bindTo(other);
         binder.close();
+        assertThat(binder.gcNotificationListeners).as("a closed binder keeps no listener").isEmpty();
         long countBefore = gcTimerCount(registry);
         long otherCountBefore = gcTimerCount(other);
 

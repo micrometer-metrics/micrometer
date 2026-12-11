@@ -385,7 +385,13 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
 
     @Override
     public void close() {
-        notificationListenerCleanUpRunnables.forEach(Runnable::run);
+        // Forget each binding's cleanup once it ran, so a closed binder no longer keeps
+        // the listeners, and the registries they record into, reachable. A binding that
+        // is added concurrently keeps its own cleanup for a later close.
+        List<Runnable> cleanUps = new ArrayList<>(notificationListenerCleanUpRunnables);
+        cleanUps.forEach(Runnable::run);
+        notificationListenerCleanUpRunnables.removeAll(cleanUps);
+        gcNotificationListeners.clear();
     }
 
     /**
