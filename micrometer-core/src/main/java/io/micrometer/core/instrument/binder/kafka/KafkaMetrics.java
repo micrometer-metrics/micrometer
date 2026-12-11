@@ -211,8 +211,13 @@ class KafkaMetrics implements MeterBinder, AutoCloseable {
 
             currentMeters = new HashSet<>(currentMetrics.keySet());
 
+            Set<String> currentMeterNames = new HashSet<>();
+            for (MetricName currentMetricName : currentMetrics.keySet()) {
+                currentMeterNames.add(meterName(currentMetricName));
+            }
             Map<String, List<Meter>> registryMetersByNames = registry.getMeters()
                 .stream()
+                .filter(meter -> currentMeterNames.contains(meter.getId().getName()))
                 .collect(Collectors.groupingBy(meter -> meter.getId().getName()));
 
             currentMetrics.forEach((name, metric) -> {
@@ -239,8 +244,7 @@ class KafkaMetrics implements MeterBinder, AutoCloseable {
                     }
                     // Check if already exists
                     else if (otherTags.size() == meterTagsWithCommonTags.size()) {
-                        // https://www.jetbrains.com/help/inspectopedia/SlowListContainsAll.html
-                        if (new HashSet<>(otherTags).containsAll(meterTagsWithCommonTags))
+                        if (doesOtherMeterContainMeterTags(otherId, meterTagsWithCommonTags))
                             return;
                     }
                     else
@@ -270,6 +274,15 @@ class KafkaMetrics implements MeterBinder, AutoCloseable {
         catch (Exception e) {
             log.warn("Failed to bind KafkaMetric", e);
         }
+    }
+
+    private static boolean doesOtherMeterContainMeterTags(Meter.Id otherId, List<Tag> meterTagsWithCommonTags) {
+        for (Tag tag : meterTagsWithCommonTags) {
+            if (!tag.getValue().equals(otherId.getTag(tag.getKey()))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Meter bindMeter(MeterRegistry registry, Metric metric, String meterName, Iterable<Tag> tags) {
