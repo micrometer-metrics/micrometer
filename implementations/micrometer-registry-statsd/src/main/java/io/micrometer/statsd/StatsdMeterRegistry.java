@@ -107,6 +107,12 @@ public class StatsdMeterRegistry extends MeterRegistry {
      */
     private final Disposable.Swap connecting = Disposables.swap();
 
+    /**
+     * The subscription of the line sink, if there is one, to the lines of this registry.
+     * Kept so that {@link #stop()} can cancel it.
+     */
+    private final Disposable.Swap lineSinkSubscription = Disposables.swap();
+
     private @Nullable Channel flushableChannel;
 
     private Disposable.Swap meterPoller = Disposables.swap();
@@ -215,6 +221,9 @@ public class StatsdMeterRegistry extends MeterRegistry {
                 this.processor.subscribe(new Subscriber<String>() {
                     @Override
                     public void onSubscribe(Subscription s) {
+                        // keep it so stop() can cancel it, otherwise every start() adds
+                        // another subscriber and each line reaches the line sink again
+                        lineSinkSubscription.update(s::cancel);
                         s.request(Long.MAX_VALUE);
                     }
 
@@ -359,6 +368,9 @@ public class StatsdMeterRegistry extends MeterRegistry {
             // so it cannot connect after this registry is stopped (or started again)
             if (connecting.get() != null) {
                 connecting.get().dispose();
+            }
+            if (lineSinkSubscription.get() != null) {
+                lineSinkSubscription.get().dispose();
             }
             if (this.flushableChannel != null) {
                 this.flushableChannel.flush();

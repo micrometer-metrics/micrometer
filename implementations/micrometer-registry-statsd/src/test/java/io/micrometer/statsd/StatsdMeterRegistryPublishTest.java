@@ -51,6 +51,7 @@ import java.net.InetSocketAddress;
 import java.net.PortUnreachableException;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -211,6 +212,27 @@ class StatsdMeterRegistryPublishTest {
         counter.increment();
         counter.increment();
         assertThat(latch.await(1, TimeUnit.SECONDS)).isTrue();
+
+        meterRegistry.close();
+    }
+
+    @Test
+    @Issue("#8307")
+    void stopAndStartMeterRegistryWithLineSinkDoesNotSendLinesMoreThanOnce() {
+        List<String> lines = new CopyOnWriteArrayList<>();
+        StatsdMeterRegistry meterRegistry = StatsdMeterRegistry.builder(StatsdConfig.DEFAULT)
+            .lineSink(lines::add)
+            .build();
+        Counter counter = Counter.builder("my.counter").register(meterRegistry);
+        counter.increment();
+        meterRegistry.stop();
+        meterRegistry.start();
+        meterRegistry.stop();
+        meterRegistry.start();
+        counter.increment();
+
+        // one line before the restarts and one after them, not one more per restart
+        assertThat(lines).hasSize(2);
 
         meterRegistry.close();
     }
