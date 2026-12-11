@@ -241,6 +241,7 @@ class StatsdMeterRegistryPublishTest {
     @ParameterizedTest
     @EnumSource
     @Issue("#8307")
+    @SuppressWarnings("ReferenceEquality") // intentionally checking connection identity
     void stopAndImmediatelyStartMeterRegistryDoesNotSendLinesMoreThanOnce(StatsdProtocol protocol)
             throws InterruptedException {
         skipUdsTestOnWindows(protocol);
