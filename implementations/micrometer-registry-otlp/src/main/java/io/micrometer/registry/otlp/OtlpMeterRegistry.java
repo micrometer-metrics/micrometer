@@ -61,6 +61,7 @@ import java.util.function.ToLongFunction;
  * @author Tommy Ludwig
  * @author Lenin Jaganathan
  * @author Jonatan Ivanov
+ * @author Taeik Lim
  * @since 1.9.0
  */
 public class OtlpMeterRegistry extends PushMeterRegistry {
@@ -450,6 +451,8 @@ public class OtlpMeterRegistry extends PushMeterRegistry {
         if (!serviceNameProvided) {
             builder.put("service.name", "unknown_service");
         }
+        Set<String> disabledKeys = this.config.resourceDisabledKeys();
+        builder.removeIf(key -> disabledKeys.contains(key.getKey()));
         return Resource.create(builder.build());
     }
 
