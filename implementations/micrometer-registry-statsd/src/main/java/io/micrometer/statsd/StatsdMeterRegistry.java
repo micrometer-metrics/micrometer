@@ -342,11 +342,6 @@ public class StatsdMeterRegistry extends MeterRegistry {
 
     private void retryReplaceClient(Mono<? extends Connection> connectMono) {
         connectMono.retryWhen(Retry.backoff(Long.MAX_VALUE, Duration.ofSeconds(1)).maxBackoff(Duration.ofMinutes(1)))
-            // Register before connecting can start, not with the Disposable returned by
-            // subscribe(...): a connection made by this attempt can be dropped, and the
-            // reconnect that triggers registered, before subscribe(...) returns.
-            // Registering
-            // late would then dispose that newer attempt.
             .doOnSubscribe(subscription -> this.connecting.update(subscription::cancel))
             .subscribe(connection -> {
                 this.flushableChannel = connection.channel();

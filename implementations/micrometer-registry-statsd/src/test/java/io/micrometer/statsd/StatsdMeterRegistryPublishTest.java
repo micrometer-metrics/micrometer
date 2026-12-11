@@ -293,13 +293,12 @@ class StatsdMeterRegistryPublishTest {
         meterRegistry.start();
 
         server = startServer(protocol, port, new CountDownLatch(0));
-        await().atMost(Duration.ofSeconds(20)).until(() -> !clientIsDisposed(meterRegistry));
+        await().atMost(Duration.ofSeconds(10)).until(() -> !clientIsDisposed(meterRegistry));
 
         // An attempt left over from before the restart retries after a backoff of 1
-        // second
-        // with up to 50% jitter, and would then connect since the backend is up. Wait
-        // until
-        // that can no longer be pending (with a margin) before checking that it did not.
+        // second with up to 50% jitter, and would then connect since the backend is up.
+        // Wait until that can no longer be pending (with a margin) before checking that
+        // it did not.
         Duration sinceConstruction = Duration.ofNanos(System.nanoTime() - constructedAt);
         Duration remaining = Duration.ofSeconds(2).minus(sinceConstruction);
         if (!remaining.isNegative()) {
