@@ -71,6 +71,37 @@ class VirtualThreadMetricsTests {
     }
 
     @Test
+    void flightRecorderMetersShouldNotBeRegisteredWhenFlightRecorderIsNotAvailableWithCustomThreshold() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try (VirtualThreadMetrics virtualThreadMetrics = new VirtualThreadMetrics(Duration.ofMillis(5), TAGS, false)) {
+            virtualThreadMetrics.bindTo(registry);
+
+            assertThat(registry.find("jvm.threads.virtual.pinned").timer()).isNull();
+            assertThat(registry.find("jvm.threads.virtual.submit.failed").counter()).isNull();
+        }
+    }
+
+    @Test
+    void customPinnedThresholdShouldBeAccepted() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try (VirtualThreadMetrics metrics = new VirtualThreadMetrics(Duration.ofMillis(5), TAGS)) {
+            metrics.bindTo(registry);
+
+            assertThat(registry.find("jvm.threads.virtual.pinned").tags(TAGS).timer()).isNotNull();
+        }
+    }
+
+    @Test
+    void customPinnedThresholdWithoutTagsShouldBeAccepted() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try (VirtualThreadMetrics metrics = new VirtualThreadMetrics(Duration.ofMillis(5))) {
+            metrics.bindTo(registry);
+
+            assertThat(registry.find("jvm.threads.virtual.pinned").timer()).isNotNull();
+        }
+    }
+
+    @Test
     @DisabledForJreRange(min = JRE.JAVA_24,
             disabledReason = "It's not easy to test pinning with synchronized block pinning fixed in 24.")
     void pinnedEventsShouldBeRecorded() {
