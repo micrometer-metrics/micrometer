@@ -18,6 +18,7 @@ package io.micrometer.core.instrument.util;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static io.micrometer.core.instrument.util.AbstractPartition.partitionCount;
@@ -90,6 +91,15 @@ class AbstractPartitionTest {
         assertThat(partition.size()).isEqualTo(2);
         assertThat(partition.get(0)).containsExactly("foo", "bar");
         assertThat(partition.get(1)).containsExactly("baz");
+    }
+
+    @Test
+    void partitionEndDoesNotOverflow() {
+        // Collections.nCopies keeps the list virtual, so this does not allocate.
+        TestPartition partition = new TestPartition(Collections.nCopies(Integer.MAX_VALUE, "foo"), 1 << 30);
+
+        assertThat(partition).hasSize(2);
+        assertThat(partition.get(1)).hasSize((1 << 30) - 1);
     }
 
     static class TestPartition extends AbstractPartition<String> {
