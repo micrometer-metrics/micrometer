@@ -78,13 +78,19 @@ public class JvmHeapPressureMetrics implements MeterBinder, AutoCloseable {
     public JvmHeapPressureMetrics(Iterable<Tag> tags, Duration lookback, Duration testEvery) {
         this.tags = tags;
         this.lookback = lookback;
-        this.gcPauseSum = new TimeWindowSum((int) lookback.dividedBy(testEvery.toMillis()).toMillis(), testEvery);
+        this.gcPauseSum = new TimeWindowSum(windowLength(lookback, testEvery), testEvery);
 
         longLivedPoolNames = JvmMemory.getLongLivedHeapPools()
             .map(MemoryPoolMXBean::getName)
             .collect(Collectors.toSet());
 
         monitor();
+    }
+
+    // Duration.dividedBy(long) goes through BigDecimal, which is expensive to initialize
+    // and is often first loaded right here, during application startup.
+    static int windowLength(Duration lookback, Duration testEvery) {
+        return (int) (lookback.toMillis() / testEvery.toMillis());
     }
 
     @Override
