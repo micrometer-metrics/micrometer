@@ -355,6 +355,23 @@ class PushMeterRegistryTest {
         scheduledPublishingThread.join(5000);
     }
 
+    @Test
+    void restoresInterruptStatusWhenInterruptedWhileWaitingForPublish() {
+        CountingPushMeterRegistry registry = new CountingPushMeterRegistry(config, Clock.SYSTEM);
+        try {
+            Thread.currentThread().interrupt();
+            registry.close();
+
+            assertThat(Thread.currentThread().isInterrupted())
+                .as("close should restore the interrupt status it consumed while waiting for a publish")
+                .isTrue();
+        }
+        finally {
+            // clear the flag so the rest of the suite is unaffected
+            Thread.interrupted();
+        }
+    }
+
     static class CountingPushMeterRegistry extends PushMeterRegistry {
 
         AtomicInteger publishCount = new AtomicInteger();
