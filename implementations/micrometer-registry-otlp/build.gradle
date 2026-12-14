@@ -53,6 +53,13 @@ def shadowJar = tasks.named('shadowJar', ShadowJar) {
 }
 
 tasks.japicmp.dependsOn(shadowJar)
+tasks.japicmp {
+    packageExcludes.addAll([
+        'io.micrometer.registry.otlp.internal',
+        // OpenTelemetry classes are relocated into this package by shadowJar and are not part of Micrometer's API
+        'io.micrometer.registry.otlp.shaded.*'
+    ])
+}
 tasks.testModules.dependsOn(shadowJar)
 
 publishing {
