@@ -15,12 +15,17 @@
  */
 package io.micrometer.core.instrument.util;
 
+import io.micrometer.core.instrument.AbstractMeter;
 import io.micrometer.core.instrument.Meter;
 import org.jspecify.annotations.Nullable;
 
 /**
  * @author Jon Schneider
+ * @deprecated Extend {@link AbstractMeter} to inherit equality and hashing. When
+ * implementing {@link Meter} directly, check for reference equality first, then compare
+ * {@link Meter#getId() IDs} for other meters and use the ID's hash code.
  */
+@Deprecated
 public final class MeterEquivalence {
 
     private MeterEquivalence() {
