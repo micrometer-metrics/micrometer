@@ -11,7 +11,14 @@ vendor-neutral interface and decide on the monitoring backend at the last minute
 
 More info on [micrometer.io](https://micrometer.io).
 
-Micrometer artifacts work with Java 8 or later with a few exceptions such as the micrometer-java11 module, micrometer-jetty11, and micrometer-java21 (which provides [virtual thread metrics](https://docs.micrometer.io/micrometer/reference/reference/jvm.html#_virtual_threads) and requires Java 21 or later).
+Micrometer artifacts work with Java 8 or later except for the following modules:
+
+| Module | Minimum Java version |
+|---|---|
+| `micrometer-java11` | 11 |
+| `micrometer-java21` (provides [virtual thread metrics](https://docs.micrometer.io/micrometer/reference/reference/jvm.html#_virtual_threads)) | 21 |
+| `micrometer-jetty11` | 11 |
+| `micrometer-jetty12` | 17 |
 
 ## Supported versions
 
