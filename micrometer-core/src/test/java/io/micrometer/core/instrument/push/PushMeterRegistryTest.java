@@ -376,8 +376,7 @@ class PushMeterRegistryTest {
             }
         };
 
-        Thread scheduledPublishThread = new Thread(registry::publishSafelyOrSkipIfInProgress,
-                "scheduledPublishThread");
+        Thread scheduledPublishThread = new Thread(registry::publishSafelyOrSkipIfInProgress, "scheduledPublishThread");
         scheduledPublishThread.start();
 
         assertThat(publishStarted.await(5, SECONDS)).as("scheduled publish should start").isTrue();
