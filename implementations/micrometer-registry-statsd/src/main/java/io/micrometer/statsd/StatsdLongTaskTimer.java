@@ -34,6 +34,8 @@ public class StatsdLongTaskTimer extends DefaultLongTaskTimer implements StatsdP
 
     private final AtomicReference<Double> lastDuration = new AtomicReference<>(Double.NEGATIVE_INFINITY);
 
+    private final AtomicReference<Double> lastMax = new AtomicReference<>(Double.NEGATIVE_INFINITY);
+
     private final boolean alwaysPublish;
 
     StatsdLongTaskTimer(Id id, StatsdLineBuilder lineBuilder, FluxSink<String> sink, Clock clock, boolean alwaysPublish,
@@ -57,7 +59,7 @@ public class StatsdLongTaskTimer extends DefaultLongTaskTimer implements StatsdP
         }
 
         double max = max(TimeUnit.MILLISECONDS);
-        if (alwaysPublish || lastDuration.getAndSet(duration) != duration) {
+        if (alwaysPublish || lastMax.getAndSet(max) != max) {
             sink.next(lineBuilder.gauge(max, Statistic.MAX));
         }
     }
