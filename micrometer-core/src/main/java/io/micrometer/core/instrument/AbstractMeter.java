@@ -36,7 +36,6 @@ public abstract class AbstractMeter implements Meter {
         return id;
     }
 
-    @SuppressWarnings("EqualsWhichDoesntCheckParameterClass")
     @Override
     public boolean equals(@Nullable Object o) {
         if (this == o)
