@@ -201,7 +201,10 @@ public class OpenTSDBMeterRegistry extends PushMeterRegistry {
         }
 
         if (histogramCounts.length > 0) {
-            metrics.addAll(writeHistogram(wallTime, summary, histogramCounts, count, getBaseTimeUnit()));
+            // A DistributionSummary records unit-less amounts, so its bucket
+            // boundaries must not be time-converted. Pass null, as writePercentiles
+            // and the Prometheus registry do for a summary.
+            metrics.addAll(writeHistogram(wallTime, summary, histogramCounts, count, null));
         }
 
         return metrics.stream();
