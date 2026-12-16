@@ -35,9 +35,6 @@ graalvmNative {
         enabled = false
     }
     binaries.configureEach {
-        // The plugin passes --no-fallback by default, which is deprecated (and a no-op) on
-        // GraalVM 25 and would trigger a warning.
-        fallback = true
         // Treat native-image warnings, such as deprecated hint files, as errors.
         // Requires an Oracle GraalVM distribution; Liberica NIK 25 does not support it.
         buildArgs.add('-Werror')
