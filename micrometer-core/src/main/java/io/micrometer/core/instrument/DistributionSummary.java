@@ -122,6 +122,8 @@ public interface DistributionSummary extends Meter, HistogramSupport {
         static final DistributionStatisticConfig DEFAULT_DISTRIBUTION_CONFIG = DistributionStatisticConfig.builder()
             .build();
 
+        static final double DEFAULT_SCALE = 1.0;
+
         private final String name;
 
         private Tags tags = Tags.empty();
@@ -132,7 +134,7 @@ public interface DistributionSummary extends Meter, HistogramSupport {
 
         private @Nullable String baseUnit;
 
-        private double scale = 1.0;
+        private double scale = DEFAULT_SCALE;
 
         private Builder(String name) {
             this.name = name;

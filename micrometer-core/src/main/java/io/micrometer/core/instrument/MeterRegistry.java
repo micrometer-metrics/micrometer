@@ -390,9 +390,9 @@ public abstract class MeterRegistry {
      * particularly capturing lambdas when using the default scale.
      */
     DistributionSummary summary(Meter.Id id, DistributionStatisticConfig distributionStatisticConfig, double scale) {
-        NewMeterSupplier<DistributionSummary> meterSupplier = scale == 1.0
+        NewMeterSupplier<DistributionSummary> meterSupplier = scale == DistributionSummary.Builder.DEFAULT_SCALE
                 ? (registry, mappedId, filteredConfig, pd) -> registry.newDistributionSummary(mappedId, filteredConfig,
-                        1.0)
+                        DistributionSummary.Builder.DEFAULT_SCALE)
                 : (registry, mappedId, filteredConfig, pd) -> registry.newDistributionSummary(mappedId, filteredConfig,
                         scale);
         return registerMeterIfNecessary(DistributionSummary.class, id, distributionStatisticConfig, null, meterSupplier,
@@ -523,7 +523,7 @@ public abstract class MeterRegistry {
      */
     public DistributionSummary summary(String name, Tags tags) {
         return summary(new Meter.Id(name, tags, null, null, Meter.Type.DISTRIBUTION_SUMMARY),
-                DistributionSummary.Builder.DEFAULT_DISTRIBUTION_CONFIG, 1.0);
+                DistributionSummary.Builder.DEFAULT_DISTRIBUTION_CONFIG, DistributionSummary.Builder.DEFAULT_SCALE);
     }
 
     /**
