@@ -16,6 +16,7 @@
 package io.micrometer.core.instrument.binder.jvm.convention;
 
 import io.micrometer.core.instrument.Tags;
+import org.jspecify.annotations.Nullable;
 
 import java.util.function.Function;
 
@@ -40,6 +41,15 @@ public interface JvmThreadCountMeterConvention {
      */
     default Tags getTags(Thread.State state) {
         return Tags.empty();
+    }
+
+    /**
+     * Tag key for splitting thread counts by daemon status on Java 9 and later.
+     * @return the key, or {@code null} for one count per thread state
+     * @since 1.18.0
+     */
+    default @Nullable String getDaemonTagKey() {
+        return null;
     }
 
     /**
