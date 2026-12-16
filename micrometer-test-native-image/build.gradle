@@ -38,3 +38,17 @@ graalvmNative {
         buildArgs.add('--no-fallback')
     }
 }
+
+// Fail the build if native-image reports any warnings, such as the deprecation warning for
+// proxy-config.json. The tests must pass cleanly with only the hints shipped in the jars.
+tasks.named('nativeTestCompile') {
+    def warnings = []
+    logging.addStandardOutputListener { CharSequence output ->
+        output.toString().readLines().findAll { it.startsWith('Warning:') }.each { warnings << it }
+    }
+    doLast {
+        if (!warnings.isEmpty()) {
+            throw new GradleException("native-image reported warnings:\n" + warnings.join('\n'))
+        }
+    }
+}
