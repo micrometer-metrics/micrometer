@@ -115,6 +115,13 @@ public interface DistributionSummary extends Meter, HistogramSupport {
      */
     class Builder {
 
+        /**
+         * Default {@link DistributionStatisticConfig} used with
+         * {@link DistributionSummary} if not overridden.
+         */
+        static final DistributionStatisticConfig DEFAULT_DISTRIBUTION_CONFIG = DistributionStatisticConfig.builder()
+            .build();
+
         private final String name;
 
         private Tags tags = Tags.empty();
