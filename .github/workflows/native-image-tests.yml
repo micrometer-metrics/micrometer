@@ -34,7 +34,7 @@ jobs:
           develocity-access-key: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
       - name: Native Image Tests
         shell: bash
-        run: ./gradlew :micrometer-test-native-image:nativeTest -Dorg.gradle.java.home="$JAVA_HOME"
+        run: ./gradlew :micrometer-test-native-image:nativeTest
       - name: Upload Build Reports
         uses: ./.github/actions/upload-build-reports
         if: ${{ failure() }}
