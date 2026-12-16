@@ -1,0 +1,40 @@
+plugins {
+    id 'java'
+    alias(libs.plugins.graalvmNative)
+}
+
+description = 'GraalVM native image tests for the hints shipped with Micrometer modules'
+
+// Native image tests need a GraalVM distribution and JDK 17+
+if (!javaLanguageVersion.canCompileOrRun(17)) {
+    project.tasks.configureEach { task -> task.enabled = false }
+}
+
+java {
+    // The GraalVM Native Build Tools require JDK 17+
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+tasks.named('compileTestJava') {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+dependencies {
+    testImplementation project(':micrometer-core')
+    testImplementation project(':micrometer-jakarta9')
+    testImplementation libs.jakarta.jmsApi
+    testImplementation libs.assertj
+}
+
+graalvmNative {
+    // Do not download metadata from the reachability metadata repository: the tests must
+    // pass with only the hints shipped in the Micrometer jars.
+    metadataRepository {
+        enabled = false
+    }
+    binaries.configureEach {
+        buildArgs.add('--no-fallback')
+    }
+}
