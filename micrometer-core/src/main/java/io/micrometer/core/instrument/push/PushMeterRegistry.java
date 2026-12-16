@@ -159,8 +159,8 @@ public abstract class PushMeterRegistry extends MeterRegistry {
             publishingSemaphore.release();
         }
         catch (InterruptedException e) {
-            logger.warn("Interrupted while waiting for publish on close to finish", e);
             Thread.currentThread().interrupt();
+            logger.warn("Interrupted while waiting for publish on close to finish", e);
         }
     }
 

@@ -356,55 +356,15 @@ class PushMeterRegistryTest {
     }
 
     @Test
-    void interruptStatusPreserved_whenWaitForInProgressPublishIsInterrupted() throws InterruptedException {
-        CountDownLatch publishStarted = new CountDownLatch(1);
-        CountDownLatch publishCanFinish = new CountDownLatch(1);
+    void waitForInProgressScheduledPublishRestoresInterruptStatus() {
+        CountingPushMeterRegistry registry = new CountingPushMeterRegistry(config, Clock.SYSTEM);
 
-        CountingPushMeterRegistry registry = new CountingPushMeterRegistry(config, Clock.SYSTEM) {
-            @Override
-            protected void publish() {
-                publishStarted.countDown();
-                try {
-                    if (!publishCanFinish.await(5, SECONDS)) {
-                        throw new RuntimeException("Timeout waiting for publish to finish");
-                    }
-                }
-                catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-                super.publish();
-            }
-        };
+        Thread.currentThread().interrupt();
+        registry.waitForInProgressScheduledPublish();
 
-        Thread scheduledPublishThread = new Thread(registry::publishSafelyOrSkipIfInProgress, "scheduledPublishThread");
-        scheduledPublishThread.start();
-
-        assertThat(publishStarted.await(5, SECONDS)).as("scheduled publish should start").isTrue();
-
-        CountDownLatch closeFinished = new CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicBoolean interruptFlagAfterClose = new java.util.concurrent.atomic.AtomicBoolean(
-                false);
-        Thread closeThread = new Thread(() -> {
-            registry.close();
-            interruptFlagAfterClose.set(Thread.currentThread().isInterrupted());
-            closeFinished.countDown();
-        }, "closeThread");
-        closeThread.start();
-
-        await().atMost(Duration.ofSeconds(5))
-            .pollInterval(10, MILLISECONDS)
-            .untilAsserted(() -> assertThat(closeThread.getState()).isEqualTo(Thread.State.WAITING));
-
-        closeThread.interrupt();
-
-        closeThread.join(5000);
-        assertThat(closeFinished.await(5, SECONDS)).isTrue();
-        assertThat(interruptFlagAfterClose.get())
-            .as("interrupt flag should be preserved after waitForInProgressScheduledPublish")
+        assertThat(Thread.interrupted())
+            .as("interrupt status should be restored after InterruptedException")
             .isTrue();
-
-        publishCanFinish.countDown();
-        scheduledPublishThread.join(5000);
     }
 
     static class CountingPushMeterRegistry extends PushMeterRegistry {
