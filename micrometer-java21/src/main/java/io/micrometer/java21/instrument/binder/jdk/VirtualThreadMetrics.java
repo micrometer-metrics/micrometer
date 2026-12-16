@@ -39,9 +39,8 @@ import static java.util.Collections.emptyList;
  * Metrics instrumentation for Java Virtual Threads.
  * <p>
  * The pinned timer, submit failure counter and total live gauge use JDK Flight Recorder
- * events. They are not registered when Flight Recorder is
- * not available, for example in a GraalVM native image that was built without
- * {@code --enable-monitoring=jfr}.
+ * events. They are not registered when Flight Recorder is not available, for example in a
+ * GraalVM native image that was built without {@code --enable-monitoring=jfr}.
  *
  * @author Artyom Gabeev
  * @see <a href="https://openjdk.org/jeps/425#JDK-Flight-Recorder-JFR">JEP 425</a>
