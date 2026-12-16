@@ -16,6 +16,7 @@
 package io.micrometer.java21.instrument.binder.jdk;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,7 +39,7 @@ class VirtualThreadMetricsJdk24Tests {
 
     MeterRegistry registry = new SimpleMeterRegistry();
 
-    VirtualThreadMetrics virtualThreadMetrics = new VirtualThreadMetrics();
+    VirtualThreadMetrics virtualThreadMetrics = new VirtualThreadMetrics(Tags.of("pool", "test"));
 
     @BeforeEach
     void setUp() {
@@ -117,6 +118,13 @@ class VirtualThreadMetricsJdk24Tests {
                 executorService.awaitTermination(100, TimeUnit.MILLISECONDS);
             }
         }
+    }
+
+    @Test
+    void liveGaugesShareTheSameTagKeys() {
+        assertThat(registry.get("jvm.threads.virtual.live").tag("pool", "test").gauges())
+            .extracting(gauge -> gauge.getId().getTag("scheduling.status"))
+            .containsExactlyInAnyOrder("mounted", "queued", "total");
     }
 
     @Test

@@ -156,12 +156,14 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
                 .register(registry);
 
             Gauge.builder(METER_NAME_PREFIX + "live", platformMXBean, o -> invoke(getMountedVirtualThreadCount, o))
+                .tags(tags)
                 .tag("scheduling.status", "mounted")
                 .baseUnit(BaseUnits.THREADS)
                 .description(MOUNTED_THREADS_DESCRIPTION)
                 .register(registry);
 
             Gauge.builder(METER_NAME_PREFIX + "live", platformMXBean, o -> invoke(getQueuedVirtualThreadCount, o))
+                .tags(tags)
                 .tag("scheduling.status", "queued")
                 .baseUnit(BaseUnits.THREADS)
                 .description(QUEUED_THREADS_DESCRIPTION)
