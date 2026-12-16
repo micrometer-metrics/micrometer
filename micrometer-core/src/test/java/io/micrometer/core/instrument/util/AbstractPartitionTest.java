@@ -22,6 +22,7 @@ import java.util.List;
 
 import static io.micrometer.core.instrument.util.AbstractPartition.partitionCount;
 import static java.util.Arrays.asList;
+import static java.util.Collections.nCopies;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -90,6 +91,18 @@ class AbstractPartitionTest {
         assertThat(partition.size()).isEqualTo(2);
         assertThat(partition.get(0)).containsExactly("foo", "bar");
         assertThat(partition.get(1)).containsExactly("baz");
+    }
+
+    @Test
+    void partitionEndDoesNotOverflow() {
+        TestPartition partition = new TestPartition(nCopies(Integer.MAX_VALUE, "foo"), 1 << 30);
+
+        assertThat(partition).hasSize(2);
+        assertThat(partition.get(0).size()).isEqualTo(1 << 30);
+        List<String> lastPartition = partition.get(1);
+        assertThat(lastPartition.size()).isEqualTo((1 << 30) - 1);
+        assertThat(lastPartition.get(0)).isEqualTo("foo");
+        assertThat(lastPartition.get(lastPartition.size() - 1)).isEqualTo("foo");
     }
 
     static class TestPartition extends AbstractPartition<String> {
