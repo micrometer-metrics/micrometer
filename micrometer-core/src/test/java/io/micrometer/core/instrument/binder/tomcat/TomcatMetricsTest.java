@@ -40,7 +40,10 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.junit.jupiter.api.Test;
 
+import javax.management.InstanceNotFoundException;
 import javax.management.MBeanServer;
+import javax.management.MBeanServerFactory;
+import javax.management.NotificationListener;
 import javax.management.ObjectName;
 import javax.servlet.Servlet;
 import javax.servlet.ServletException;
@@ -60,8 +63,16 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.fail;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests for {@link TomcatMetrics}.
@@ -132,6 +143,35 @@ class TomcatMetricsTest {
         assertThat(registry.get("tomcat.sessions.created").tags(tags).functionCounter().count()).isEqualTo(3.0);
         assertThat(registry.get("tomcat.sessions.alive.max").tags(tags).timeGauge().value()).isGreaterThan(1.0);
         // end::example[]
+    }
+
+    @Test
+    void closeIsIdempotent() {
+        MBeanServer mBeanServer = MBeanServerFactory.newMBeanServer();
+        // no Tomcat MBeans are present, so the binder registers notification listeners
+        TomcatMetrics tomcatMetrics = new TomcatMetrics(null, Tags.empty(), mBeanServer);
+        tomcatMetrics.bindTo(registry);
+
+        tomcatMetrics.close();
+
+        assertThatCode(tomcatMetrics::close).doesNotThrowAnyException();
+    }
+
+    @Test
+    void closeIsIdempotentWhenMBeanServerDelegateIsNotFound() throws Exception {
+        MBeanServer mBeanServer = mock(MBeanServer.class);
+        doThrow(new InstanceNotFoundException()).when(mBeanServer)
+            .removeNotificationListener(any(ObjectName.class), any(NotificationListener.class));
+        TomcatMetrics tomcatMetrics = new TomcatMetrics(null, Tags.empty(), mBeanServer);
+        tomcatMetrics.bindTo(registry);
+
+        assertThatCode(tomcatMetrics::close).doesNotThrowAnyException();
+        verify(mBeanServer, atLeastOnce()).removeNotificationListener(any(ObjectName.class),
+                any(NotificationListener.class));
+
+        clearInvocations(mBeanServer);
+        assertThatCode(tomcatMetrics::close).doesNotThrowAnyException();
+        verify(mBeanServer, never()).removeNotificationListener(any(ObjectName.class), any(NotificationListener.class));
     }
 
     private void sleep() {
