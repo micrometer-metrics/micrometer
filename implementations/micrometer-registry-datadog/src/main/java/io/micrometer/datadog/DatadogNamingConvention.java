@@ -43,7 +43,7 @@ public class DatadogNamingConvention implements NamingConvention {
 
     /**
      * See:
-     * https://help.datadoghq.com/hc/en-us/articles/203764705-What-are-valid-metric-names-
+     * https://docs.datadoghq.com/extend/guide/what-best-practices-are-recommended-for-naming-metrics-and-tags/
      * <p>
      * Datadog's publish API will automatically strip Unicode without replacement. It will
      * also replace all non-alphanumeric characters with '_'.
