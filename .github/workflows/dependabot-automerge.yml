@@ -11,9 +11,9 @@ run-name: Merge Dependabot PR ${{ github.ref_name }}
 jobs:
   merge-dependabot-pr:
     permissions: write-all
-
-    # Until v6 is released
-    uses: spring-io/spring-github-workflows/.github/workflows/spring-merge-dependabot-pr.yml@4945f86cf23f0ceae8174e0b39330c0bd0cb6a0f
+    uses: spring-io/spring-github-workflows/.github/workflows/spring-merge-dependabot-pr.yml@322b76a5a6546887c158d4ac732af785b88368e8
+    secrets:
+      GH_ACTIONS_REPO_TOKEN: ${{ secrets.GH_ACTIONS_REPO_TOKEN }}
     with:
       autoMerge: true
       mergeArguments: --auto --squash
