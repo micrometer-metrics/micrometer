@@ -72,7 +72,7 @@ subprojects {
         tasks.withType(JavaCompile).configureEach {
             if (javaLanguageVersion.asInt() == 21) {
                 // Helps NullAway with type annotations on JDK 21
-                // See https://github.com/uber/NullAway/wiki/JSpecify-Support#supported-jdk-versions
+                // See https://github.com/apache/nullaway/wiki/JSpecify-Support#supported-jdk-versions
                 options.compilerArgs.add("-XDaddTypeAnnotationsToSymbol=true")
             }
             if (it.name == "compileJava" && !(it.project.name in ["micrometer-java11"])) {
@@ -132,7 +132,7 @@ subprojects {
                 option("NullAway:HandleTestAssertionLibraries", "true")
                 if (javaLanguageVersion.canCompileOrRun(21)) {
                     // see https://bugs.openjdk.org/browse/JDK-8346471
-                    // see https://github.com/uber/NullAway/wiki/JSpecify-Support
+                    // see https://github.com/apache/nullaway/wiki/JSpecify-Support
                     option("NullAway:JSpecifyMode", "true")
                 }
                 if (!javaLanguageVersion.canCompileOrRun(21)) {
