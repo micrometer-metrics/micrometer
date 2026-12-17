@@ -42,6 +42,12 @@ exclude = [
 	"^https://bugs\\.openjdk\\.org/.*$",
 	"^https://docs\\.splunk\\.com/.*$",
 
+	# Decommissioned endpoints
+	"^https://ingest\\.signalfx\\.com/$",
+	"^https://docs\\.signalfx\\.com/.*$",
+	"^https://api\\.appoptics\\.com/.*$",
+	"^https://docs\\.appoptics\\.com/.*$",
+
 	# Examples, placeholders, test values
 	"^https://example\\.org/.*$",
 	"^https://test\\.example\\.org/.*$",
