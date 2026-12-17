@@ -69,10 +69,9 @@ class IndexProviderFactory {
     }
 
     /**
-     * Use <a href=
-     * "https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/metrics/data-model
-     * .md#scale-zero-extract-the-exponent"> Extract the Exponent </a> to calculate index
-     * for zero scale.
+     * Use <a href="
+     * https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/metrics/data-model.md#scale-zero-extract-the-exponent">
+     * Extract the Exponent</a> to calculate index for zero scale.
      */
     private static class ZeroScaleIndexProvider implements IndexProvider {
 
