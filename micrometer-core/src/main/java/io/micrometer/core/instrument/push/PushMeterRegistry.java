@@ -136,6 +136,12 @@ public abstract class PushMeterRegistry extends MeterRegistry {
         }
     }
 
+    /**
+     * Stops publishing, then does a final publish or waits for an in-progress scheduled
+     * publish to finish before closing. If the calling thread is interrupted while
+     * waiting, the wait is abandoned, the registry is still closed, and the thread's
+     * interrupt status is preserved.
+     */
     @Override
     public void close() {
         stop();
@@ -149,7 +155,8 @@ public abstract class PushMeterRegistry extends MeterRegistry {
 
     /**
      * Wait until scheduled publishing by {@link PushMeterRegistry} completes, if in
-     * progress.
+     * progress. If the calling thread is interrupted while waiting, this method stops
+     * waiting and returns with the thread's interrupt status set.
      * @since 1.11.6
      */
     protected void waitForInProgressScheduledPublish() {
