@@ -81,7 +81,8 @@ public class MultiGauge {
      * {@link io.micrometer.core.instrument.config.MeterFilter MeterFilter}s.
      * <ul>
      * <li>Previously registered rows that are no longer present in {@code rows} are
-     * removed from the registry.</li>
+     * removed from the registry. To clear all rows, pass an empty collection. Removing
+     * gauges directly from the registry leaves their rows in this multi-gauge.</li>
      * <li>When {@code overwrite} is {@code true}, existing gauges are updated to track
      * the new row values. If multiple rows in {@code rows} resolve to the same meter ID
      * (either directly or after filter transformations), the last row in iteration order

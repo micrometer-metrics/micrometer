@@ -136,6 +136,10 @@ Use `overwrite=true` when each registration represents a new snapshot and previo
 Use `overwrite=false` when existing rows should remain unchanged on later registrations with the same tags.
 Rows that are no longer present in the new registration are removed.
 
+If your tests share a `MultiGauge`, call `statuses.register(Collections.emptyList())` between tests to clear all rows.
+Removing gauges directly from the registry leaves the corresponding rows in the `MultiGauge`.
+Registering the same tags again with `overwrite=true` updates those rows without recreating their gauges.
+
 Keep a reference to the `MultiGauge` (for example, in a field) for as long as its rows should be reported, even if you register rows only once.
 Rows are not guaranteed to keep reporting values after the `MultiGauge` has been garbage collected, even if the objects that the rows observe are still referenced.
 
