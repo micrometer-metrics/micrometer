@@ -7,7 +7,7 @@ aspectjweaver = "1.9.27"
 assertj = "3.27.7"
 awaitility = "4.4.0"
 caffeine = "2.9.3"
-cloudwatch2 = "2.60.3"
+cloudwatch2 = "2.61.1"
 colt = "1.2.0"
 dagger = "2.61"
 dropwizard-metrics = "4.2.40"
@@ -16,7 +16,7 @@ dynatrace-utils = "2.6.0"
 ehcache2 = "2.10.9.2"
 ehcache3 = "3.12.0"
 gmetric4j = "1.0.10"
-google-cloud-monitoring = "3.105.0"
+google-cloud-monitoring = "3.106.0"
 grpc = "1.86.0"
 grpcKotlin = "1.4.3"
 guava = "32.1.3-jre"
@@ -28,12 +28,12 @@ hibernate = "5.6.15.Final"
 hsqldb = "2.7.4"
 httpcomponents-async = "4.1.5"
 httpcomponents-client = "4.5.14"
-httpcomponents-client5 = "5.6.6"
+httpcomponents-client5 = "5.7"
 # metrics are better with https://github.com/Netflix/Hystrix/pull/1568 introduced
 # in hystrix 1.5.12, but Netflix re-released 1.5.11 as 1.5.18 late in 2018.
 # <=1.5.11 or 1.5.18 doesn't break with Micrometer, but open metrics won't be correct necessarily.
 hystrix = "1.5.12"
-jackson-databind = "2.23.0"
+jackson-databind = "2.23.1"
 javax-cache = "1.1.1"
 javax-inject = "1"
 jaxb = "2.3.1"
@@ -56,7 +56,7 @@ mongo = "4.11.5"
 netty = "4.2.22.Final"
 newrelic-api = "5.14.0"
 okhttp = "4.12.1"
-opentelemetry = "1.68.0"
+opentelemetry = "1.69.0"
 postgre = "42.7.15"
 prometheus = "1.10.0"
 prometheusSimpleClient = "0.16.0"
@@ -97,13 +97,13 @@ dropwizardMetricsCore5 = { module = "io.dropwizard.metrics5:metrics-core", versi
 dynatraceUtils = { module = "com.dynatrace.metric.util:dynatrace-metric-utils-java", version.ref = "dynatrace-utils" }
 ehcache2 = { module = "net.sf.ehcache:ehcache", version.ref = "ehcache2" }
 ehcache3 = { module = "org.ehcache:ehcache", version.ref = "ehcache3" }
-errorprone = { module = "com.google.errorprone:error_prone_core", version = "2.53.0" }
+errorprone = { module = "com.google.errorprone:error_prone_core", version = "2.54.0" }
 felixFramework = "org.apache.felix:org.apache.felix.framework:7.0.5"
 felixScr = "org.apache.felix:org.apache.felix.scr:2.3.0"
 gmetric4j = { module = "info.ganglia.gmetric4j:gmetric4j", version.ref = "gmetric4j" }
-googleCloudLibrariesBom = { module = "com.google.cloud:libraries-bom", version = "26.95.0" }
+googleCloudLibrariesBom = { module = "com.google.cloud:libraries-bom", version = "26.96.0" }
 googleCloudMonitoring = { module = "com.google.cloud:google-cloud-monitoring", version.ref = "google-cloud-monitoring" }
-googleOauth2Http = { module = "com.google.auth:google-auth-library-oauth2-http", version = "1.59.0"}
+googleOauth2Http = { module = "com.google.auth:google-auth-library-oauth2-http", version = "1.60.0"}
 grpcApi = { module = "io.grpc:grpc-api", version.ref = "grpc" }
 grpcCore = { module = "io.grpc:grpc-core", version.ref = "grpc" }
 grpcInprocess = { module = "io.grpc:grpc-inprocess", version.ref = "grpc" }

@@ -15,7 +15,6 @@
  */
 package io.micrometer.core.instrument;
 
-import io.micrometer.core.instrument.util.MeterEquivalence;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -37,15 +36,18 @@ public abstract class AbstractMeter implements Meter {
         return id;
     }
 
-    @SuppressWarnings("EqualsWhichDoesntCheckParameterClass")
     @Override
     public boolean equals(@Nullable Object o) {
-        return MeterEquivalence.equals(this, o);
+        if (this == o)
+            return true;
+        if (!(o instanceof Meter))
+            return false;
+        return getId().equals(((Meter) o).getId());
     }
 
     @Override
     public int hashCode() {
-        return MeterEquivalence.hashCode(this);
+        return getId().hashCode();
     }
 
 }

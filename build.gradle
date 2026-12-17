@@ -490,12 +490,10 @@ subprojects {
                     classExcludes = []
                     compatibilityChangeExcludes = [ "METHOD_NEW_DEFAULT" ]
 
-                    packageExcludes = ['io.micrometer.shaded.*', 'io.micrometer.statsd.internal', 'io.micrometer.registry.otlp.internal']
+                    packageExcludes = ['io.micrometer.shaded.*', 'io.micrometer.statsd.internal']
 
                     fieldExcludes = []
                     methodExcludes = []
-
-                    onlyIf { compatibleVersion != 'SKIP' }
                 }
 
                 tasks.check.dependsOn(japicmp)
