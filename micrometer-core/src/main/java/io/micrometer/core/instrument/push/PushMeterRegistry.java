@@ -160,7 +160,7 @@ public abstract class PushMeterRegistry extends MeterRegistry {
         }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logger.warn("Interrupted while waiting for publish on close to finish", e);
+            logger.warn("Interrupted while waiting for scheduled publish to finish", e);
         }
     }
 

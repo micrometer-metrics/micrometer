@@ -362,9 +362,7 @@ class PushMeterRegistryTest {
         Thread.currentThread().interrupt();
         registry.waitForInProgressScheduledPublish();
 
-        assertThat(Thread.interrupted())
-            .as("interrupt status should be restored after InterruptedException")
-            .isTrue();
+        assertThat(Thread.interrupted()).as("interrupt status should be restored").isTrue();
     }
 
     static class CountingPushMeterRegistry extends PushMeterRegistry {
