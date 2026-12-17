@@ -521,7 +521,7 @@ class OtlpCumulativeMeterRegistryTest extends OtlpMeterRegistryTest {
             // Comparing with double values, not with their String representation is
             // required since Java 19 as it has changed String representation for double
             // slightly in some cases.
-            // See https://jdk.java.net/19/release-notes#JDK-4511638
+            // See https://bugs.openjdk.org/browse/JDK-4511638
             if (actualLine.contains("explicit_bounds") && !actualLine.contains("Infinity")) {
                 double actualValue = extractValue(actualLine);
                 double expectedValue = extractValue(expectedLine);
