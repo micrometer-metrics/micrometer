@@ -126,6 +126,24 @@ class OpenTSDBMeterRegistryTest {
     }
 
     @Test
+    void summaryHistogramBucketsAreNotTimeConverted() {
+        DistributionSummary summary = DistributionSummary.builder("my.summary")
+            .publishPercentileHistogram()
+            .serviceLevelObjectives(1.0, 10.0)
+            .register(meterRegistry);
+
+        summary.record(1.0);
+        clock.add(config.step());
+
+        // A DistributionSummary records unit-less amounts, so its SLO bucket
+        // boundaries must be published as-is (le=1.0, le=10.0), not divided by 1e9
+        // as if they were nanosecond durations.
+        assertThat(meterRegistry.writeSummary(summary)).anyMatch(line -> line.contains("\"le\":\"1.0\""))
+            .anyMatch(line -> line.contains("\"le\":\"10.0\""))
+            .noneMatch(line -> line.contains("\"le\":\"1.0E-9\""));
+    }
+
+    @Test
     void longTaskTimer() {
         LongTaskTimer timer = LongTaskTimer.builder("my.timer").tag("tag", "value").register(meterRegistry);
         meterRegistry.writeLongTaskTimer(timer).forEach(System.out::println);
