@@ -108,9 +108,9 @@ public interface StackdriverConfig extends StepRegistryConfig {
                         MetricServiceSettings.defaultCredentialsProviderBuilder().build());
             }
 
-            try {
+            try (FileInputStream fis = new FileInputStream(credentials)) {
                 FixedCredentialsProvider provider = FixedCredentialsProvider
-                    .create(GoogleCredentials.fromStream(new FileInputStream(credentials))
+                    .create(GoogleCredentials.fromStream(fis)
                         .createScoped(MetricServiceSettings.getDefaultServiceScopes()));
                 return Validated.valid(valid.getProperty(), provider);
             }
