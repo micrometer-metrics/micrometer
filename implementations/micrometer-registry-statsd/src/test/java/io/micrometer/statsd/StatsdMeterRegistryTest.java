@@ -264,7 +264,6 @@ class StatsdMeterRegistryTest {
     }
 
     @Test
-    @SuppressWarnings("NullAway")
     void longTaskTimerPublishesMax() {
         StatsdConfig config = new StatsdConfig() {
             @Override
