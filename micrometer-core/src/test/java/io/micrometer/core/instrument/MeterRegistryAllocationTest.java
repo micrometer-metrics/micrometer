@@ -73,6 +73,7 @@ class MeterRegistryAllocationTest {
         registry.timer("timer", tags);
         LongTaskTimer.builder("ltt").tags(tags).register(registry);
         Counter.builder("counter").tags(tags).register(registry);
+        DistributionSummary.builder("summary").tags(tags).register(registry);
     }
 
     @Nested
@@ -102,6 +103,13 @@ class MeterRegistryAllocationTest {
             assertNoAllocation(() -> registry.counter(id));
         }
 
+        @Test
+        void retrieveExistingSummary_noAllocation() {
+            Meter.Id id = new Meter.Id("summary", tags, null, null, Meter.Type.DISTRIBUTION_SUMMARY);
+            assertNoAllocation(() -> registry.summary(id, DistributionSummary.Builder.DEFAULT_DISTRIBUTION_CONFIG,
+                    DistributionSummary.Builder.DEFAULT_SCALE));
+        }
+
     }
 
     @Nested
@@ -124,6 +132,11 @@ class MeterRegistryAllocationTest {
         @Test
         void retrieveExistingCounter_onlyIdAllocation() {
             assertBytesAllocated(newIdBytes, () -> registry.counter("counter", tags));
+        }
+
+        @Test
+        void retrieveExistingSummary_onlyIdAllocation() {
+            assertBytesAllocated(newIdBytes, () -> registry.summary("summary", tags));
         }
 
     }

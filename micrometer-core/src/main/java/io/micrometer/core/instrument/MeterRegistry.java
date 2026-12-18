@@ -380,17 +380,35 @@ public abstract class MeterRegistry {
     }
 
     /**
-     * Only used by {@link DistributionSummary#builder(String)}.
+     * Only used internally.
      * @param id The identifier for this distribution summary.
      * @param distributionStatisticConfig Configuration that governs how distribution
      * statistics are computed.
+     * @param scale Multiply every recorded sample by this factor.
      * @return A new or existing distribution summary.
+     * @implNote Avoids allocation in the case the meter is already registered,
+     * particularly capturing lambdas when using the default scale.
      */
     DistributionSummary summary(Meter.Id id, DistributionStatisticConfig distributionStatisticConfig, double scale) {
-        return registerMeterIfNecessary(
-                DistributionSummary.class, id, distributionStatisticConfig, null, (registry, mappedId, filteredConfig,
-                        pd) -> registry.newDistributionSummary(mappedId, filteredConfig, scale),
-                NoopDistributionSummary::new);
+        return registerMeterIfNecessary(DistributionSummary.class, id, distributionStatisticConfig, null,
+                newDistributionSummarySupplier(scale), NoopDistributionSummary::new);
+    }
+
+    private static NewMeterSupplier<DistributionSummary> newDistributionSummarySupplier(double scale) {
+        if (scale == DistributionSummary.Builder.DEFAULT_SCALE) {
+            return MeterRegistry::newDefaultScaleDistributionSummary;
+        }
+        else {
+            // capturing lambda
+            return (registry, id, distributionStatisticConfig, pauseDetector) -> registry.newDistributionSummary(id,
+                    distributionStatisticConfig, scale);
+        }
+    }
+
+    private static DistributionSummary newDefaultScaleDistributionSummary(MeterRegistry registry, Meter.Id id,
+            DistributionStatisticConfig distributionStatisticConfig, @Nullable PauseDetector ignored) {
+        return registry.newDistributionSummary(id, distributionStatisticConfig,
+                DistributionSummary.Builder.DEFAULT_SCALE);
     }
 
     /**
@@ -494,7 +512,7 @@ public abstract class MeterRegistry {
      * @return A new or existing distribution summary.
      */
     public DistributionSummary summary(String name, Iterable<Tag> tags) {
-        return DistributionSummary.builder(name).tags(tags).register(this);
+        return summary(name, Tags.of(tags));
     }
 
     /**
@@ -506,6 +524,18 @@ public abstract class MeterRegistry {
      */
     public DistributionSummary summary(String name, String... tags) {
         return summary(name, Tags.of(tags));
+    }
+
+    /**
+     * Measures the distribution of samples.
+     * @param name The base metric name
+     * @param tags Sequence of dimensions for breaking down the name.
+     * @return A new or existing distribution summary.
+     * @since 1.19.0
+     */
+    public DistributionSummary summary(String name, Tags tags) {
+        return summary(new Meter.Id(name, tags, null, null, Meter.Type.DISTRIBUTION_SUMMARY),
+                DistributionSummary.Builder.DEFAULT_DISTRIBUTION_CONFIG, DistributionSummary.Builder.DEFAULT_SCALE);
     }
 
     /**

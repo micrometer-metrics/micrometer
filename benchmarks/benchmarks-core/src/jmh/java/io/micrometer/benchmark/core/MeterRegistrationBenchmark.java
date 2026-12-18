@@ -51,6 +51,7 @@ public class MeterRegistrationBenchmark {
         registry.config().meterFilter(MeterFilter.acceptNameStartsWith("jmh"));
         registry.counter("jmh.existing", "k1", "v1");
         registry.timer("jmh.existing.timer", tags);
+        registry.summary("jmh.existing.summary", tags);
     }
 
     @Benchmark
@@ -61,6 +62,16 @@ public class MeterRegistrationBenchmark {
     @Benchmark
     public Timer registerExistingTimerBuilder() {
         return Timer.builder("jmh.existing.timer").tags(tags).register(registry);
+    }
+
+    @Benchmark
+    public DistributionSummary registerExistingSummary() {
+        return registry.summary("jmh.existing.summary", tags);
+    }
+
+    @Benchmark
+    public DistributionSummary registerExistingSummaryBuilder() {
+        return DistributionSummary.builder("jmh.existing.summary").tags(tags).register(registry);
     }
 
     @Benchmark
