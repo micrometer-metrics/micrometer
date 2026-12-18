@@ -27,9 +27,14 @@ import io.micrometer.core.instrument.binder.jvm.convention.micrometer.Micrometer
 import io.micrometer.core.instrument.binder.jvm.convention.otel.OpenTelemetryJvmThreadCountMeterConvention;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.util.Arrays;
+import java.util.Objects;
 
 import static java.util.Collections.emptyList;
 
@@ -40,6 +45,19 @@ import static java.util.Collections.emptyList;
  * @author Johnny Lim
  */
 public class JvmThreadMetrics implements MeterBinder {
+
+    private static final @Nullable MethodHandle THREAD_INFO_IS_DAEMON = daemonMethod();
+
+    private static @Nullable MethodHandle daemonMethod() {
+        try {
+            return MethodHandles.publicLookup()
+                .findVirtual(ThreadInfo.class, "isDaemon", MethodType.methodType(boolean.class));
+        }
+        catch (NoSuchMethodException | IllegalAccessException ex) {
+            // ThreadInfo.isDaemon() is not available on Java 8.
+            return null;
+        }
+    }
 
     private final Tags extraTags;
 
@@ -121,13 +139,16 @@ public class JvmThreadMetrics implements MeterBinder {
 
         try {
             threadBean.getAllThreadIds();
+            String daemonKey = threadCountConvention.getDaemonTagKey();
             for (Thread.State state : Thread.State.values()) {
-                Gauge.builder(threadCountConvention.getName(), threadBean, (bean) -> getThreadStateCount(bean, state))
-                    .tags(extraTags)
-                    .tags(threadCountConvention.getTags(state))
-                    .description("The current number of threads")
-                    .baseUnit(BaseUnits.THREADS)
-                    .register(registry);
+                Tags tags = extraTags.and(threadCountConvention.getTags(state));
+                if (daemonKey != null && THREAD_INFO_IS_DAEMON != null) {
+                    registerThreadCount(registry, threadBean, state, tags.and(daemonKey, "true"), true);
+                    registerThreadCount(registry, threadBean, state, tags.and(daemonKey, "false"), false);
+                }
+                else {
+                    registerThreadCount(registry, threadBean, state, tags, null);
+                }
             }
         }
         catch (Error error) {
@@ -136,11 +157,30 @@ public class JvmThreadMetrics implements MeterBinder {
         }
     }
 
+    private void registerThreadCount(MeterRegistry registry, ThreadMXBean threadBean, Thread.State state, Tags tags,
+            @Nullable Boolean daemon) {
+        Gauge.builder(threadCountConvention.getName(), threadBean, bean -> getThreadStateCount(bean, state, daemon))
+            .tags(tags)
+            .description("The current number of threads")
+            .baseUnit(BaseUnits.THREADS)
+            .register(registry);
+    }
+
     // VisibleForTesting
-    static long getThreadStateCount(ThreadMXBean threadBean, Thread.State state) {
+    static long getThreadStateCount(ThreadMXBean threadBean, Thread.State state, @Nullable Boolean daemon) {
         return Arrays.stream(threadBean.getThreadInfo(threadBean.getAllThreadIds()))
-            .filter(threadInfo -> threadInfo != null && threadInfo.getThreadState() == state)
+            .filter(info -> info != null && info.getThreadState() == state
+                    && (daemon == null || isDaemon(info) == daemon))
             .count();
+    }
+
+    private static boolean isDaemon(ThreadInfo info) {
+        try {
+            return (boolean) Objects.requireNonNull(THREAD_INFO_IS_DAEMON).invokeExact(info);
+        }
+        catch (Throwable ex) {
+            throw new IllegalStateException("Could not read the daemon status of a thread", ex);
+        }
     }
 
     /**
