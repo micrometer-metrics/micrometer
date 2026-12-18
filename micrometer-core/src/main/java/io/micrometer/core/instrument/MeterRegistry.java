@@ -390,13 +390,25 @@ public abstract class MeterRegistry {
      * particularly capturing lambdas when using the default scale.
      */
     DistributionSummary summary(Meter.Id id, DistributionStatisticConfig distributionStatisticConfig, double scale) {
-        NewMeterSupplier<DistributionSummary> meterSupplier = scale == DistributionSummary.Builder.DEFAULT_SCALE
-                ? (registry, mappedId, filteredConfig, pd) -> registry.newDistributionSummary(mappedId, filteredConfig,
-                        DistributionSummary.Builder.DEFAULT_SCALE)
-                : (registry, mappedId, filteredConfig, pd) -> registry.newDistributionSummary(mappedId, filteredConfig,
-                        scale);
-        return registerMeterIfNecessary(DistributionSummary.class, id, distributionStatisticConfig, null, meterSupplier,
-                NoopDistributionSummary::new);
+        return registerMeterIfNecessary(DistributionSummary.class, id, distributionStatisticConfig, null,
+                newDistributionSummarySupplier(scale), NoopDistributionSummary::new);
+    }
+
+    private static NewMeterSupplier<DistributionSummary> newDistributionSummarySupplier(double scale) {
+        if (scale == DistributionSummary.Builder.DEFAULT_SCALE) {
+            return MeterRegistry::newDefaultScaleDistributionSummary;
+        }
+        else {
+            // capturing lambda
+            return (registry, id, distributionStatisticConfig, pauseDetector) -> registry.newDistributionSummary(id,
+                    distributionStatisticConfig, scale);
+        }
+    }
+
+    private static DistributionSummary newDefaultScaleDistributionSummary(MeterRegistry registry, Meter.Id id,
+            DistributionStatisticConfig distributionStatisticConfig, @Nullable PauseDetector ignored) {
+        return registry.newDistributionSummary(id, distributionStatisticConfig,
+                DistributionSummary.Builder.DEFAULT_SCALE);
     }
 
     /**
