@@ -106,8 +106,8 @@ class MeterRegistryAllocationTest {
         @Test
         void retrieveExistingSummary_noAllocation() {
             Meter.Id id = new Meter.Id("summary", tags, null, null, Meter.Type.DISTRIBUTION_SUMMARY);
-            assertNoAllocation(
-                    () -> registry.summary(id, DistributionSummary.Builder.DEFAULT_DISTRIBUTION_CONFIG, 1.0));
+            assertNoAllocation(() -> registry.summary(id, DistributionSummary.Builder.DEFAULT_DISTRIBUTION_CONFIG,
+                    DistributionSummary.Builder.DEFAULT_SCALE));
         }
 
     }
