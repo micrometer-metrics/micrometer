@@ -33,7 +33,9 @@ import reactor.test.StepVerifier;
 import reactor.util.concurrent.Queues;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -257,6 +259,41 @@ class StatsdMeterRegistryTest {
             .expectNext(expectLines[0])
             .expectNext(expectLines[1])
             .verifyComplete();
+
+        registry.close();
+    }
+
+    @Test
+    void longTaskTimerPublishesMax() {
+        StatsdConfig config = new StatsdConfig() {
+            @Override
+            public @Nullable String get(String key) {
+                return null;
+            }
+
+            @Override
+            public StatsdFlavor flavor() {
+                return StatsdFlavor.DATADOG;
+            }
+
+            @Override
+            public boolean publishUnchangedMeters() {
+                return false;
+            }
+        };
+        long stepMillis = config.step().toMillis();
+        List<String> lines = new ArrayList<>();
+        StatsdMeterRegistry registry = StatsdMeterRegistry.builder(config).clock(clock).lineSink(lines::add).build();
+        LongTaskTimer ltt = registry.more().longTaskTimer("my.long.task", "my.tag", "val");
+        ltt.start();
+        clock.add(config.step());
+        // The MAX gauge must be published alongside active and duration; previously its
+        // change-detection reused the duration tracker, so it was never emitted.
+        registry.poll();
+
+        assertThat(lines).contains("my.long.task:1|g|#statistic:active,my.tag:val",
+                "my.long.task:" + stepMillis + "|g|#statistic:duration,my.tag:val",
+                "my.long.task:" + stepMillis + "|g|#statistic:max,my.tag:val");
 
         registry.close();
     }
