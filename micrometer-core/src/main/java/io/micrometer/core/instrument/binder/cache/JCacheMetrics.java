@@ -187,16 +187,19 @@ public class JCacheMetrics<K, V, C extends Cache<K, V>> extends CacheMeterBinder
         }
         if (objectName != null) {
             if (registerCacheRemovalsAsFunctionCounter) {
-                FunctionCounter.builder("cache.removals", objectName, objectName -> lookupStatistic("CacheRemovals"))
-                    .tags(getTagsWithCacheName())
-                    .description("Cache removals")
-                    .register(registry);
+                trackMeter(registry,
+                        FunctionCounter
+                            .builder("cache.removals", objectName, objectName -> lookupStatistic("CacheRemovals"))
+                            .tags(getTagsWithCacheName())
+                            .description("Cache removals")
+                            .register(registry));
             }
             else {
-                Gauge.builder("cache.removals", objectName, objectName -> lookupStatistic("CacheRemovals"))
-                    .tags(getTagsWithCacheName())
-                    .description("Cache removals")
-                    .register(registry);
+                trackMeter(registry,
+                        Gauge.builder("cache.removals", objectName, objectName -> lookupStatistic("CacheRemovals"))
+                            .tags(getTagsWithCacheName())
+                            .description("Cache removals")
+                            .register(registry));
             }
         }
     }
