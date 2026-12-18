@@ -124,7 +124,7 @@ public final class Tags implements Iterable<Tag> {
         if (other.length == 0) {
             return this;
         }
-        if (Objects.equals(this, other)) {
+        if (tagsEqual(other)) {
             return this;
         }
         Tag[] sortedSet = new Tag[this.length + other.length];

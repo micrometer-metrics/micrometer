@@ -129,7 +129,7 @@ public final class KeyValues implements Iterable<KeyValue> {
         if (other.length == 0) {
             return this;
         }
-        if (Objects.equals(this, other)) {
+        if (keyValuesEqual(other)) {
             return this;
         }
         KeyValue[] sortedSet = new KeyValue[this.length + other.length];
