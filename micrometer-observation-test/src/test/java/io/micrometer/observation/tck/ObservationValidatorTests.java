@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -482,6 +483,55 @@ class ObservationValidatorTests {
         registry.clear();
         outerScope.close();
         innerScope.close();
+    }
+
+    @Test
+    void concurrentDoubleStopShouldRecordSingleViolation() throws Exception {
+        Observation observation = Observation.start("concurrent", registry);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger caughtExceptions = new AtomicInteger();
+        Runnable stopTask = () -> {
+            ready.countDown();
+            try {
+                start.await();
+            }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            try {
+                observation.stop();
+            }
+            catch (InvalidObservationException ex) {
+                caughtExceptions.incrementAndGet();
+            }
+        };
+        Thread t1 = new Thread(stopTask);
+        Thread t2 = new Thread(stopTask);
+        t1.start();
+        t2.start();
+        ready.await();
+        start.countDown();
+        t1.join();
+        t2.join();
+
+        assertThat(caughtExceptions).hasValue(1);
+        assertThat(((TestObservationRegistry) registry).getInvalidObservations()).hasSize(1)
+            .singleElement()
+            .satisfies(
+                    ex -> assertThat(ex).hasMessage("Invalid stop: Observation 'concurrent' has already been stopped"));
+    }
+
+    @Test
+    void lowCardinalityKeysMismatchShouldBeRecorded() {
+        TestObservationRegistry registry = TestObservationRegistry.builder()
+            .validateObservationsWithTheSameNameHavingTheSameSetOfLowCardinalityKeys(true)
+            .build();
+        Observation.createNotStarted("test", registry).lowCardinalityKeyValue("key1", "value1").start().stop();
+
+        assertThatThrownBy(() -> Observation.createNotStarted("test", registry).start().stop())
+            .isExactlyInstanceOf(InvalidObservationException.class);
+        assertThat(registry.getInvalidObservations()).hasSize(1);
     }
 
 }
