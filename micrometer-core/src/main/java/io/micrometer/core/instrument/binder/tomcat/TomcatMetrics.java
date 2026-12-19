@@ -120,31 +120,37 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
         }
 
         Gauge.builder("tomcat.sessions.active.max", manager, Manager::getMaxActive)
+            .description("The maximum number of sessions that have been active at the same time")
             .tags(tags)
             .baseUnit(BaseUnits.SESSIONS)
             .register(registry);
 
         Gauge.builder("tomcat.sessions.active.current", manager, Manager::getActiveSessions)
+            .description("The current number of active sessions")
             .tags(tags)
             .baseUnit(BaseUnits.SESSIONS)
             .register(registry);
 
         FunctionCounter.builder("tomcat.sessions.created", manager, Manager::getSessionCounter)
+            .description("The number of sessions created")
             .tags(tags)
             .baseUnit(BaseUnits.SESSIONS)
             .register(registry);
 
         FunctionCounter.builder("tomcat.sessions.expired", manager, Manager::getExpiredSessions)
+            .description("The number of sessions that expired, not including explicit invalidations")
             .tags(tags)
             .baseUnit(BaseUnits.SESSIONS)
             .register(registry);
 
         FunctionCounter.builder("tomcat.sessions.rejected", manager, Manager::getRejectedSessions)
+            .description("The number of sessions rejected because the maximum number of active sessions was reached")
             .tags(tags)
             .baseUnit(BaseUnits.SESSIONS)
             .register(registry);
 
         TimeGauge.builder("tomcat.sessions.alive.max", manager, TimeUnit.SECONDS, Manager::getSessionMaxAliveTime)
+            .description("The longest time an expired session had been alive")
             .tags(tags)
             .register(registry);
     }
@@ -154,6 +160,7 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
             Gauge
                 .builder("tomcat.threads.config.max", mBeanServer,
                         s -> safeDouble(() -> s.getAttribute(name, "maxThreads")))
+                .description("The configured maximum number of threads in the pool")
                 .tags(allTags)
                 .baseUnit(BaseUnits.THREADS)
                 .register(registry);
@@ -161,6 +168,7 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
             Gauge
                 .builder("tomcat.threads.busy", mBeanServer,
                         s -> safeDouble(() -> s.getAttribute(name, "currentThreadsBusy")))
+                .description("The number of threads in the pool that are in use")
                 .tags(allTags)
                 .baseUnit(BaseUnits.THREADS)
                 .register(registry);
@@ -168,6 +176,7 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
             Gauge
                 .builder("tomcat.threads.current", mBeanServer,
                         s -> safeDouble(() -> s.getAttribute(name, "currentThreadCount")))
+                .description("The current number of threads in the pool")
                 .tags(allTags)
                 .baseUnit(BaseUnits.THREADS)
                 .register(registry);
@@ -175,6 +184,7 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
             Gauge
                 .builder("tomcat.connections.current", mBeanServer,
                         s -> safeDouble(() -> s.getAttribute(name, "connectionCount")))
+                .description("The current number of connections")
                 .tags(allTags)
                 .baseUnit(BaseUnits.CONNECTIONS)
                 .register(registry);
@@ -182,6 +192,7 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
             Gauge
                 .builder("tomcat.connections.keepalive.current", mBeanServer,
                         s -> safeDouble(() -> s.getAttribute(name, "keepAliveCount")))
+                .description("The current number of keep-alive connections")
                 .tags(allTags)
                 .baseUnit(BaseUnits.CONNECTIONS)
                 .register(registry);
@@ -189,6 +200,7 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
             Gauge
                 .builder("tomcat.connections.config.max", mBeanServer,
                         s -> safeDouble(() -> s.getAttribute(name, "maxConnections")))
+                .description("The configured maximum number of connections")
                 .tags(allTags)
                 .baseUnit(BaseUnits.CONNECTIONS)
                 .register(registry);
@@ -199,11 +211,13 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
         registerMetricsEventually(":type=StringCache", (name, allTags) -> {
             FunctionCounter
                 .builder("tomcat.cache.access", mBeanServer, s -> safeDouble(() -> s.getAttribute(name, "accessCount")))
+                .description("The number of string cache lookups")
                 .tags(allTags)
                 .register(registry);
 
             FunctionCounter
                 .builder("tomcat.cache.hit", mBeanServer, s -> safeDouble(() -> s.getAttribute(name, "hitCount")))
+                .description("The number of string cache hits")
                 .tags(allTags)
                 .register(registry);
         });
@@ -249,6 +263,7 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
 
             FunctionCounter
                 .builder("tomcat.global.sent", mBeanServer, s -> safeDouble(() -> s.getAttribute(name, "bytesSent")))
+                .description("The amount of data sent")
                 .tags(tagsWithUpgrade)
                 .baseUnit(BaseUnits.BYTES)
                 .register(registry);
@@ -256,12 +271,14 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
             FunctionCounter
                 .builder("tomcat.global.received", mBeanServer,
                         s -> safeDouble(() -> s.getAttribute(name, "bytesReceived")))
+                .description("The amount of data received")
                 .tags(tagsWithUpgrade)
                 .baseUnit(BaseUnits.BYTES)
                 .register(registry);
 
             FunctionCounter
                 .builder("tomcat.global.error", mBeanServer, s -> safeDouble(() -> s.getAttribute(name, "errorCount")))
+                .description("The number of requests that resulted in an error")
                 .tags(tagsWithUpgrade)
                 .register(registry);
 
@@ -269,12 +286,14 @@ public class TomcatMetrics implements MeterBinder, AutoCloseable {
                 .builder("tomcat.global.request", mBeanServer,
                         s -> safeLong(() -> s.getAttribute(name, "requestCount")),
                         s -> safeDouble(() -> s.getAttribute(name, "processingTime")), TimeUnit.MILLISECONDS)
+                .description("The number of requests processed and the time spent on them")
                 .tags(tagsWithUpgrade)
                 .register(registry);
 
             TimeGauge
                 .builder("tomcat.global.request.max", mBeanServer, TimeUnit.MILLISECONDS,
                         s -> safeDouble(() -> s.getAttribute(name, "maxTime")))
+                .description("The maximum time spent processing a request")
                 .tags(tagsWithUpgrade)
                 .register(registry);
         });
