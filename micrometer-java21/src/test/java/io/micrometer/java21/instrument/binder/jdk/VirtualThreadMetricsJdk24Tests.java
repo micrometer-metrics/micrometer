@@ -16,6 +16,7 @@
 package io.micrometer.java21.instrument.binder.jdk;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,18 +25,21 @@ import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.util.Collections.emptyList;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 @EnabledForJreRange(min = JRE.JAVA_24)
 class VirtualThreadMetricsJdk24Tests {
 
     MeterRegistry registry = new SimpleMeterRegistry();
 
-    VirtualThreadMetrics virtualThreadMetrics = new VirtualThreadMetrics();
+    VirtualThreadMetrics virtualThreadMetrics = new VirtualThreadMetrics(Tags.of("pool", "test"));
 
     @BeforeEach
     void setUp() {
@@ -57,6 +61,7 @@ class VirtualThreadMetricsJdk24Tests {
                 .isEqualTo(Runtime.getRuntime().availableProcessors());
             assertThat(registry.get("jvm.threads.virtual.pool.size").gauge().value()).isGreaterThanOrEqualTo(0);
             assertThat(registry.find("jvm.threads.virtual.pinned").timer()).isNull();
+            assertThat(registry.find("jvm.threads.virtual.live").tag("scheduling.status", "total").gauge()).isNull();
         }
     }
 
@@ -111,6 +116,66 @@ class VirtualThreadMetricsJdk24Tests {
                 spin.set(false);
                 executorService.shutdown();
                 executorService.awaitTermination(100, TimeUnit.MILLISECONDS);
+            }
+        }
+    }
+
+    @Test
+    void liveGaugesShareTheSameTagKeys() {
+        assertThat(registry.get("jvm.threads.virtual.live").tag("pool", "test").gauges())
+            .extracting(gauge -> gauge.getId().getTag("scheduling.status"))
+            .containsExactlyInAnyOrder("mounted", "queued", "total");
+    }
+
+    @Test
+    void totalLiveThreadsIncludesParkedVirtualThreads() throws InterruptedException {
+        SynchronousQueue<Object> queue = new SynchronousQueue<>();
+        int expectedLiveThreads = 10;
+        List<Thread> parked = new ArrayList<>(expectedLiveThreads);
+        try {
+            for (int i = 0; i < expectedLiveThreads; i++) {
+                parked.add(Thread.ofVirtual().start(() -> {
+                    try {
+                        queue.take();
+                    }
+                    catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }));
+            }
+
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(registry.get("jvm.threads.virtual.live").tag("scheduling.status", "total").gauge().value())
+                    .isGreaterThanOrEqualTo(expectedLiveThreads);
+                assertThat(registry.get("jvm.threads.virtual.live").tag("scheduling.status", "mounted").gauge().value())
+                    .isZero();
+                assertThat(registry.get("jvm.threads.virtual.live").tag("scheduling.status", "queued").gauge().value())
+                    .isZero();
+            });
+
+            double liveWhileParked = registry.get("jvm.threads.virtual.live")
+                .tag("scheduling.status", "total")
+                .gauge()
+                .value();
+
+            for (Thread thread : parked) {
+                thread.interrupt();
+            }
+            for (Thread thread : parked) {
+                thread.join(Duration.ofSeconds(1));
+            }
+
+            await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(
+                        registry.get("jvm.threads.virtual.live").tag("scheduling.status", "total").gauge().value())
+                    .isLessThanOrEqualTo(liveWhileParked - expectedLiveThreads));
+        }
+        finally {
+            for (Thread thread : parked) {
+                thread.interrupt();
+            }
+            for (Thread thread : parked) {
+                thread.join(Duration.ofMillis(200));
             }
         }
     }
