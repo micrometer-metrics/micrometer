@@ -20,7 +20,6 @@ import jakarta.jms.*;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -37,12 +36,13 @@ class SessionInvocationHandlerTests {
     void shouldReturnProxyAssignableToDeclaredReturnType() throws JMSException {
         Session session = mock(Session.class);
         Topic topic = mock(Topic.class);
-        when(session.createDurableSubscriber(topic, "sub")).thenReturn(mock(TopicSubscriber.class));
+        TopicSubscriber subscriber = mock(TopicSubscriber.class);
+        when(session.createDurableSubscriber(topic, "sub")).thenReturn(subscriber);
 
         Session instrumented = JmsInstrumentation.instrumentSession(session, this.registry);
 
-        assertThatCode(() -> instrumented.createDurableSubscriber(topic, "sub")).doesNotThrowAnyException();
-        assertThat(instrumented.createDurableSubscriber(topic, "sub")).isInstanceOf(TopicSubscriber.class);
+        TopicSubscriber proxy = instrumented.createDurableSubscriber(topic, "sub");
+        assertThat(proxy).isNotNull().isNotSameAs(subscriber);
     }
 
     @Test
@@ -54,6 +54,18 @@ class SessionInvocationHandlerTests {
         Session instrumented = JmsInstrumentation.instrumentSession(session, this.registry);
 
         assertThat(instrumented.createConsumer(queue)).isInstanceOf(MessageConsumer.class);
+    }
+
+    @Test
+    void shouldProxyOnlyTheDeclaredConsumerInterface() throws JMSException {
+        Session session = mock(Session.class);
+        Topic topic = mock(Topic.class);
+        when(session.createConsumer(topic)).thenReturn(mock(TopicSubscriber.class));
+
+        Session instrumented = JmsInstrumentation.instrumentSession(session, this.registry);
+
+        assertThat(instrumented.createConsumer(topic).getClass().getInterfaces())
+            .containsExactly(MessageConsumer.class);
     }
 
     @Test
