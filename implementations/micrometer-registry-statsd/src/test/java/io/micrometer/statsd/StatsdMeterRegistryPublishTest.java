@@ -536,18 +536,21 @@ class StatsdMeterRegistryPublishTest {
     @Issue("#1252")
     void whenUdpHostResolvesToNewAddress_metricsSentToNewAddress() throws Exception {
         InetAddress oldAddress = InetAddress.getByName("127.0.0.1");
-        InetAddress newAddress = InetAddress.getByName("::1");
         CountDownLatch oldServerLatch = new CountDownLatch(1);
         DisposableChannel oldServer = startUdpServer(new InetSocketAddress(oldAddress, 0), oldServerLatch);
         int port = ((InetSocketAddress) oldServer.address()).getPort();
         CountDownLatch newServerLatch = new CountDownLatch(1);
-        DisposableChannel newServer;
-        try {
-            newServer = startUdpServer(new InetSocketAddress(newAddress, port), newServerLatch);
+        // Linux routes all of 127.0.0.0/8 to the loopback interface, other systems
+        // usually only 127.0.0.1, so fall back to the IPv6 loopback address there
+        InetAddress newAddress = InetAddress.getByName("127.0.0.2");
+        DisposableChannel newServer = tryStartUdpServer(new InetSocketAddress(newAddress, port), newServerLatch);
+        if (newServer == null) {
+            newAddress = InetAddress.getByName("::1");
+            newServer = tryStartUdpServer(new InetSocketAddress(newAddress, port), newServerLatch);
         }
-        catch (RuntimeException e) {
+        if (newServer == null) {
             oldServer.disposeNow();
-            assumeTrue(false, "IPv6 loopback is not available: " + e);
+            assumeTrue(false, "neither 127.0.0.2 nor ::1 is available");
             return;
         }
 
@@ -569,6 +572,15 @@ class StatsdMeterRegistryPublishTest {
         meterRegistry.close();
         oldServer.disposeNow();
         newServer.disposeNow();
+    }
+
+    private @Nullable DisposableChannel tryStartUdpServer(InetSocketAddress address, CountDownLatch serverLatch) {
+        try {
+            return startUdpServer(address, serverLatch);
+        }
+        catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private DisposableChannel startUdpServer(InetSocketAddress address, CountDownLatch serverLatch) {
