@@ -146,6 +146,18 @@ public interface StatsdConfig extends MeterRegistryConfig {
         return getBoolean(this, "buffered").orElse(true);
     }
 
+    /**
+     * How often to resolve the host again when the protocol is {@link StatsdProtocol#UDP
+     * UDP}. If the host resolves to a different address than the one metrics are being
+     * sent to, the registry starts sending to the new address. Zero, the default,
+     * disables this, so the host is only resolved when connecting.
+     * @return The interval between host resolutions.
+     * @since 1.19.0
+     */
+    default Duration hostResolutionInterval() {
+        return getDuration(this, "hostResolutionInterval").orElse(Duration.ZERO);
+    }
+
     @Override
     default Validated<?> validate() {
         return checkAll(this, checkRequired("flavor", StatsdConfig::flavor), checkRequired("host", StatsdConfig::host),

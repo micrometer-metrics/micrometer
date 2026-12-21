@@ -47,6 +47,7 @@ import reactor.netty.tcp.TcpServer;
 import reactor.netty.udp.UdpServer;
 
 import java.io.File;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.PortUnreachableException;
 import java.time.Duration;
@@ -529,6 +530,89 @@ class StatsdMeterRegistryPublishTest {
         assertThat(serverLatch.await(1, TimeUnit.SECONDS)).isFalse();
 
         server.disposeNow();
+    }
+
+    @Test
+    @Issue("#1252")
+    void whenUdpHostResolvesToNewAddress_metricsSentToNewAddress() throws Exception {
+        InetAddress oldAddress = InetAddress.getByName("127.0.0.1");
+        InetAddress newAddress = InetAddress.getByName("::1");
+        CountDownLatch oldServerLatch = new CountDownLatch(1);
+        DisposableChannel oldServer = startUdpServer(new InetSocketAddress(oldAddress, 0), oldServerLatch);
+        int port = ((InetSocketAddress) oldServer.address()).getPort();
+        CountDownLatch newServerLatch = new CountDownLatch(1);
+        DisposableChannel newServer;
+        try {
+            newServer = startUdpServer(new InetSocketAddress(newAddress, port), newServerLatch);
+        }
+        catch (RuntimeException e) {
+            oldServer.disposeNow();
+            assumeTrue(false, "IPv6 loopback is not available: " + e);
+            return;
+        }
+
+        AtomicReference<InetAddress> resolvedAddress = new AtomicReference<>(oldAddress);
+        StatsdMeterRegistry meterRegistry = new StatsdMeterRegistry(getHostResolutionConfig(port), Clock.SYSTEM);
+        meterRegistry.hostResolver = host -> resolvedAddress.get();
+        waitForClientReady(meterRegistry);
+        Counter counter = Counter.builder("my.counter").register(meterRegistry);
+        counter.increment();
+        assertThat(oldServerLatch.await(3, TimeUnit.SECONDS)).isTrue();
+
+        resolvedAddress.set(newAddress);
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            counter.increment();
+            return newServerLatch.getCount() == 0;
+        });
+
+        meterRegistry.close();
+        oldServer.disposeNow();
+        newServer.disposeNow();
+    }
+
+    private DisposableChannel startUdpServer(InetSocketAddress address, CountDownLatch serverLatch) {
+        return UdpServer.create()
+            .bindAddress(() -> address)
+            .handle((in, out) -> in.receive().asString().flatMap(packet -> {
+                serverLatch.countDown();
+                return Flux.never();
+            }))
+            .bindNow(Duration.ofSeconds(2));
+    }
+
+    private StatsdConfig getHostResolutionConfig(int port) {
+        return new StatsdConfig() {
+            @Override
+            public @Nullable String get(String key) {
+                return null;
+            }
+
+            @Override
+            public String host() {
+                return "127.0.0.1";
+            }
+
+            @Override
+            public int port() {
+                return port;
+            }
+
+            @Override
+            public StatsdProtocol protocol() {
+                return StatsdProtocol.UDP;
+            }
+
+            @Override
+            public boolean buffered() {
+                return false;
+            }
+
+            @Override
+            public Duration hostResolutionInterval() {
+                return Duration.ofMillis(100);
+            }
+        };
     }
 
     private void skipUdsTestOnWindows(StatsdProtocol protocol) {
