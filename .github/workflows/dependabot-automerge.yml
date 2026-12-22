@@ -76,7 +76,7 @@ jobs:
   merge-dependabot-pr:
     needs: relabel-pr
     permissions: write-all
-    uses: spring-io/spring-github-workflows/.github/workflows/spring-merge-dependabot-pr.yml@35da5526cc7f2f7c3e947ca747d0ab541c04b1f1
+    uses: spring-io/spring-github-workflows/.github/workflows/spring-merge-dependabot-pr.yml@b71b392910730b705eb26ca37213ee8d83475ee7
     secrets:
       GH_ACTIONS_REPO_TOKEN: ${{ secrets.GH_ACTIONS_REPO_TOKEN }}
     with:
