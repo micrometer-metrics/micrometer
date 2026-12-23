@@ -23,10 +23,8 @@ import io.micrometer.common.util.internal.logging.InternalLoggerFactory;
 import io.micrometer.common.util.internal.logging.WarnThenDebugLogger;
 import org.jspecify.annotations.Nullable;
 
-import java.util.ArrayDeque;
-import java.util.Collection;
-import java.util.Deque;
-import java.util.Iterator;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Default implementation of {@link Observation}.
@@ -48,10 +46,11 @@ class SimpleObservation implements Observation {
     @SuppressWarnings("rawtypes")
     private @Nullable ObservationConvention convention;
 
-    @SuppressWarnings("rawtypes")
-    private final Deque<ObservationHandler> handlers;
+    // null when no handlers match, an ObservationHandler when one matches, or
+    // ObservationHandler[] when multiple match
+    private final @Nullable Object handlers;
 
-    private final Collection<ObservationFilter> filters;
+    private final List<ObservationFilter> filters;
 
     SimpleObservation(String name, ObservationRegistry registry, Context context) {
         this.registry = registry;
@@ -78,9 +77,13 @@ class SimpleObservation implements Observation {
         }
     }
 
+    @SuppressWarnings("rawtypes")
     private static @Nullable ObservationConvention getConventionFromConfig(ObservationRegistry registry,
             Context context) {
-        for (ObservationConvention<?> convention : registry.observationConfig().getObservationConventions()) {
+        List<ObservationConvention<?>> conventions = registry.observationConfig().getObservationConventions();
+        int size = conventions.size();
+        for (int i = 0; i < size; i++) {
+            ObservationConvention<?> convention = conventions.get(i);
             if (convention.supportsContext(context)) {
                 return convention;
             }
@@ -88,15 +91,36 @@ class SimpleObservation implements Observation {
         return null;
     }
 
-    private static Deque<ObservationHandler> getHandlersFromConfig(ObservationRegistry registry, Context context) {
-        Collection<ObservationHandler<?>> handlers = registry.observationConfig().getObservationHandlers();
-        Deque<ObservationHandler> deque = new ArrayDeque<>(handlers.size());
-        for (ObservationHandler handler : handlers) {
+    @SuppressWarnings({ "rawtypes", "unchecked" })
+    private static @Nullable Object getHandlersFromConfig(ObservationRegistry registry, Context context) {
+        List<ObservationHandler<?>> handlers = registry.observationConfig().getObservationHandlers();
+        int size = handlers.size();
+        if (size == 0) {
+            return null;
+        }
+        ObservationHandler first = null;
+        ObservationHandler[] matched = null;
+        int count = 0;
+        for (int i = 0; i < size; i++) {
+            ObservationHandler handler = handlers.get(i);
             if (handler.supportsContext(context)) {
-                deque.add(handler);
+                if (first == null) {
+                    first = handler;
+                    count = 1;
+                }
+                else {
+                    if (matched == null) {
+                        matched = new ObservationHandler[size - i + 1];
+                        matched[0] = first;
+                    }
+                    matched[count++] = handler;
+                }
             }
         }
-        return deque;
+        if (matched != null) {
+            return count == matched.length ? matched : Arrays.copyOf(matched, count);
+        }
+        return first;
     }
 
     @Override
@@ -180,8 +204,9 @@ class SimpleObservation implements Observation {
         }
 
         Context modifiedContext = this.context;
-        for (ObservationFilter filter : this.filters) {
-            modifiedContext = filter.map(modifiedContext);
+        int filterCount = this.filters.size();
+        for (int i = 0; i < filterCount; i++) {
+            modifiedContext = this.filters.get(i).map(modifiedContext);
         }
 
         notifyOnObservationStopped(modifiedContext);
@@ -209,50 +234,88 @@ class SimpleObservation implements Observation {
                 + this.context.getError() + ", context=" + this.context + '}';
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({ "rawtypes", "unchecked" })
     void notifyOnObservationStarted() {
-        for (ObservationHandler handler : this.handlers) {
-            handler.onStart(this.context);
+        Object handlers = this.handlers;
+        if (handlers instanceof ObservationHandler) {
+            ((ObservationHandler) handlers).onStart(this.context);
+        }
+        else if (handlers != null) {
+            for (ObservationHandler handler : (ObservationHandler[]) handlers) {
+                handler.onStart(this.context);
+            }
         }
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({ "rawtypes", "unchecked" })
     void notifyOnError() {
-        for (ObservationHandler handler : this.handlers) {
-            handler.onError(this.context);
+        Object handlers = this.handlers;
+        if (handlers instanceof ObservationHandler) {
+            ((ObservationHandler) handlers).onError(this.context);
+        }
+        else if (handlers != null) {
+            for (ObservationHandler handler : (ObservationHandler[]) handlers) {
+                handler.onError(this.context);
+            }
         }
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({ "rawtypes", "unchecked" })
     void notifyOnEvent(Event event) {
-        for (ObservationHandler handler : this.handlers) {
-            handler.onEvent(event, this.context);
+        Object handlers = this.handlers;
+        if (handlers instanceof ObservationHandler) {
+            ((ObservationHandler) handlers).onEvent(event, this.context);
+        }
+        else if (handlers != null) {
+            for (ObservationHandler handler : (ObservationHandler[]) handlers) {
+                handler.onEvent(event, this.context);
+            }
         }
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({ "rawtypes", "unchecked" })
     void notifyOnScopeOpened() {
-        for (ObservationHandler handler : this.handlers) {
-            handler.onScopeOpened(this.context);
+        Object handlers = this.handlers;
+        if (handlers instanceof ObservationHandler) {
+            ((ObservationHandler) handlers).onScopeOpened(this.context);
+        }
+        else if (handlers != null) {
+            for (ObservationHandler handler : (ObservationHandler[]) handlers) {
+                handler.onScopeOpened(this.context);
+            }
         }
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({ "rawtypes", "unchecked" })
     void notifyOnScopeClosed() {
-        // We're closing from end till the beginning - e.g. we opened scope with handlers
-        // with ids 1,2,3 and we need to close the scope in order 3,2,1
-        Iterator<ObservationHandler> iterator = this.handlers.descendingIterator();
-        while (iterator.hasNext()) {
-            ObservationHandler handler = iterator.next();
-            handler.onScopeClosed(this.context);
+        Object handlers = this.handlers;
+        if (handlers instanceof ObservationHandler) {
+            ((ObservationHandler) handlers).onScopeClosed(this.context);
+        }
+        else if (handlers != null) {
+            // We're closing from end till the beginning - e.g. we opened scope with
+            // handlers with ids 1,2,3 and we need to close the scope in order 3,2,1
+            ObservationHandler[] array = (ObservationHandler[]) handlers;
+            for (int i = array.length - 1; i >= 0; i--) {
+                array[i].onScopeClosed(this.context);
+            }
         }
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({ "rawtypes", "unchecked" })
     void notifyOnObservationStopped(Context context) {
-        // We're closing from end till the beginning - e.g. we started with handlers with
-        // ids 1,2,3 and we need to call close on 3,2,1
-        this.handlers.descendingIterator().forEachRemaining(handler -> handler.onStop(context));
+        Object handlers = this.handlers;
+        if (handlers instanceof ObservationHandler) {
+            ((ObservationHandler) handlers).onStop(context);
+        }
+        else if (handlers != null) {
+            // We're closing from end till the beginning - e.g. we started with handlers
+            // with ids 1,2,3 and we need to call close on 3,2,1
+            ObservationHandler[] array = (ObservationHandler[]) handlers;
+            for (int i = array.length - 1; i >= 0; i--) {
+                array[i].onStop(context);
+            }
+        }
     }
 
     @Override
