@@ -97,6 +97,10 @@ public class OtlpMeterRegistry extends PushMeterRegistry {
     // flavour.
     private volatile long lastMeterRolloverStartTime = -1;
 
+    // Whether meters have been rolled over on close. The data published after that
+    // belongs to the current, partial step. Applicable only for delta flavour.
+    private volatile boolean closingRolloverDone;
+
     private @Nullable ScheduledExecutorService meterPollingService;
 
     public OtlpMeterRegistry() {
@@ -174,8 +178,8 @@ public class OtlpMeterRegistry extends PushMeterRegistry {
     protected void publish() {
         for (List<Meter> batch : MeterPartition.partition(this, config.batchSize())) {
             OtlpMetricConverter otlpMetricConverter = new OtlpMetricConverter(clock, config.step(), getBaseTimeUnit(),
-                    config.aggregationTemporality(), config().namingConvention(),
-                    config.publishMaxGaugeForHistograms());
+                    config.aggregationTemporality(), config().namingConvention(), config.publishMaxGaugeForHistograms(),
+                    closingRolloverDone);
             otlpMetricConverter.addMeters(batch);
 
             try {
@@ -307,6 +311,7 @@ public class OtlpMeterRegistry extends PushMeterRegistry {
                 waitForInProgressScheduledPublish();
             }
             getMeters().forEach(this::closingRollover);
+            closingRolloverDone = true;
         }
         else if (config.enabled() && isCumulative() && !isClosed()) {
             if (isPublishing()) {
