@@ -37,7 +37,8 @@ class JvmMemory {
     }
 
     static boolean isConcurrentPhase(String cause, String name) {
-        return "No GC".equals(cause) //
+        // G1 (JDK 20+) also reports its Remark and Cleanup pauses with "No GC"
+        return ("No GC".equals(cause) && !"G1 Concurrent GC".equals(name)) // CMS
                 || "Shenandoah Cycles".equals(name) // Shenandoah
                 || (name.startsWith("ZGC") && name.endsWith("Cycles")) // ZGC
                 || (name.startsWith("GPGC") && !name.endsWith("Pauses")) // Zing GPGC

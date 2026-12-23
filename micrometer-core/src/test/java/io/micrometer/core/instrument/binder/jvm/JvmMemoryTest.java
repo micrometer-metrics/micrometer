@@ -35,4 +35,17 @@ class JvmMemoryTest {
         assertThat(JvmMemory.isAllocationPool(null)).isFalse();
     }
 
+    @Test
+    void cmsNoGcCauseIsConcurrentPhase() {
+        // CMS reports its concurrent cycles with the cause "No GC"
+        assertThat(JvmMemory.isConcurrentPhase("No GC", "ConcurrentMarkSweep")).isTrue();
+    }
+
+    @Test
+    void g1ConcurrentGcPausesAreNotConcurrentPhases() {
+        // Since JDK 20, the G1 Remark and Cleanup pauses are reported by the
+        // "G1 Concurrent GC" collector with the cause "No GC"
+        assertThat(JvmMemory.isConcurrentPhase("No GC", "G1 Concurrent GC")).isFalse();
+    }
+
 }
