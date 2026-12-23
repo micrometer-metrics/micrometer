@@ -137,7 +137,11 @@ public class JvmHeapPressureMetrics implements MeterBinder, AutoCloseable {
                     double maxAfter = longLivedPoolNames.stream()
                         .mapToLong(pool -> Objects.requireNonNull(after.get(pool)).getMax())
                         .sum();
-                    lastLongLivedPoolUsageAfterGc.set(usedAfter / maxAfter);
+                    // Skip notifications without memory pool size info (used and max are
+                    // 0), such as the "Pauses" ones of ZGC and Shenandoah
+                    if (maxAfter > 0) {
+                        lastLongLivedPoolUsageAfterGc.set(usedAfter / maxAfter);
+                    }
                 }
             };
             NotificationEmitter notificationEmitter = (NotificationEmitter) mbean;
