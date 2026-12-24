@@ -17,9 +17,15 @@ package io.micrometer.core.instrument.binder.cache;
 
 import io.micrometer.core.instrument.*;
 import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.core.instrument.noop.NoopMeter;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.ref.WeakReference;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * A common base class for cache metrics that ensures that all caches are instrumented
@@ -42,6 +48,9 @@ public abstract class CacheMeterBinder<C> implements MeterBinder {
 
     private final Iterable<Tag> tags;
 
+    private final Map<MeterRegistry, Set<Meter.Id>> registeredMeterIds = Collections
+        .synchronizedMap(new WeakHashMap<>());
+
     public CacheMeterBinder(C cache, String cacheName, Iterable<Tag> tags) {
         this.tags = Tags.concat(tags, "cache", cacheName);
         this.cacheRef = new WeakReference<>(cache);
@@ -52,52 +61,85 @@ public abstract class CacheMeterBinder<C> implements MeterBinder {
     }
 
     @Override
-    public final void bindTo(MeterRegistry registry) {
+    public final synchronized void bindTo(MeterRegistry registry) {
         C cache = getCache();
         if (cache == null) {
             return;
         }
         if (size() != null) {
-            Gauge.builder("cache.size", cache, c -> {
+            trackMeter(registry, Gauge.builder("cache.size", cache, c -> {
                 Long size = size();
                 return size == null ? 0 : size;
             })
                 .tags(tags)
                 .description(
                         "The number of entries in this cache. This may be an approximation, depending on the type of cache.")
-                .register(registry);
+                .register(registry));
         }
 
         if (missCount() != null) {
-            FunctionCounter.builder("cache.gets", cache, c -> {
+            trackMeter(registry, FunctionCounter.builder("cache.gets", cache, c -> {
                 Long misses = missCount();
                 return misses == null ? 0 : misses;
-            }).tags(tags).tag("result", "miss").description(DESCRIPTION_CACHE_GETS).register(registry);
+            }).tags(tags).tag("result", "miss").description(DESCRIPTION_CACHE_GETS).register(registry));
         }
 
         if (hitCount() != UNSUPPORTED) {
-            FunctionCounter.builder("cache.gets", cache, c -> hitCount())
-                .tags(tags)
-                .tag("result", "hit")
-                .description(DESCRIPTION_CACHE_GETS)
-                .register(registry);
+            trackMeter(registry,
+                    FunctionCounter.builder("cache.gets", cache, c -> hitCount())
+                        .tags(tags)
+                        .tag("result", "hit")
+                        .description(DESCRIPTION_CACHE_GETS)
+                        .register(registry));
         }
 
         if (putCount() != UNSUPPORTED) {
-            FunctionCounter.builder("cache.puts", cache, c -> putCount())
-                .tags(tags)
-                .description("The number of entries added to the cache")
-                .register(registry);
+            trackMeter(registry,
+                    FunctionCounter.builder("cache.puts", cache, c -> putCount())
+                        .tags(tags)
+                        .description("The number of entries added to the cache")
+                        .register(registry));
         }
 
         if (evictionCount() != null) {
-            FunctionCounter.builder("cache.evictions", cache, c -> {
+            trackMeter(registry, FunctionCounter.builder("cache.evictions", cache, c -> {
                 Long evictions = evictionCount();
                 return evictions == null ? 0 : evictions;
-            }).tags(tags).description("The number of times the cache was evicted.").register(registry);
+            }).tags(tags).description("The number of times the cache was evicted.").register(registry));
         }
 
         bindImplementationSpecificMetrics(registry);
+    }
+
+    /**
+     * Track a meter registered by this binder so it can be removed by {@link #unbind}.
+     * Subclasses should call this for meters registered in
+     * {@link #bindImplementationSpecificMetrics(MeterRegistry)}.
+     * @param registry the registry the meter was registered with
+     * @param meter the meter returned when registering
+     * @param <M> the meter type
+     * @return the meter passed in
+     * @since 1.19.0
+     */
+    protected final <M extends Meter> M trackMeter(MeterRegistry registry, M meter) {
+        if (!(meter instanceof NoopMeter)) {
+            synchronized (registeredMeterIds) {
+                registeredMeterIds.computeIfAbsent(registry, key -> new HashSet<>()).add(meter.getId());
+            }
+        }
+        return meter;
+    }
+
+    /**
+     * Remove the meters this binder registered from the given registry.
+     * @param registry the registry to remove meters from
+     * @since 1.19.0
+     */
+    public final synchronized void unbind(MeterRegistry registry) {
+        Set<Meter.Id> meterIds = registeredMeterIds.remove(registry);
+        if (meterIds != null) {
+            meterIds.forEach(registry::remove);
+        }
     }
 
     /**
