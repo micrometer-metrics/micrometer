@@ -19,6 +19,7 @@ import io.micrometer.observation.ObservationRegistry;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
+import jakarta.jms.TopicSubscriber;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -53,19 +54,25 @@ class SessionInvocationHandler implements InvocationHandler {
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         try {
             Object result = method.invoke(this.target, args);
-            if (result instanceof MessageProducer) {
+            // Use class literals so GraalVM Native Image can infer the proxy interfaces.
+            Class<?> returnType = method.getReturnType();
+            if (result != null && returnType == MessageProducer.class) {
                 MessageProducer producer = (MessageProducer) result;
                 MessageProducerInvocationHandler producerHandler = new MessageProducerInvocationHandler(producer,
                         this.registry);
                 return Proxy.newProxyInstance(this.target.getClass().getClassLoader(),
-                        new Class[] { method.getReturnType() }, producerHandler);
+                        new Class<?>[] { MessageProducer.class }, producerHandler);
             }
-            if (result instanceof MessageConsumer) {
+            if (result != null && (returnType == MessageConsumer.class || returnType == TopicSubscriber.class)) {
                 MessageConsumer consumer = (MessageConsumer) result;
                 MessageConsumerInvocationHandler consumerHandler = new MessageConsumerInvocationHandler(consumer,
                         this.registry);
-                return Proxy.newProxyInstance(this.target.getClass().getClassLoader(),
-                        new Class[] { method.getReturnType() }, consumerHandler);
+                ClassLoader classLoader = this.target.getClass().getClassLoader();
+                if (returnType == TopicSubscriber.class) {
+                    return Proxy.newProxyInstance(classLoader, new Class<?>[] { TopicSubscriber.class },
+                            consumerHandler);
+                }
+                return Proxy.newProxyInstance(classLoader, new Class<?>[] { MessageConsumer.class }, consumerHandler);
             }
             return result;
         }
