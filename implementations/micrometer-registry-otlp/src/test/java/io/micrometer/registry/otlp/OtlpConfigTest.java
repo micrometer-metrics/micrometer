@@ -38,6 +38,7 @@ import static uk.org.webcompere.systemstubs.SystemStubs.withEnvironmentVariables
  * @author Tommy Ludwig
  * @author Johnny Lim
  * @author Tigran Kavanosyan
+ * @author Taeik Lim
  */
 class OtlpConfigTest {
 
@@ -162,6 +163,32 @@ class OtlpConfigTest {
                     .containsEntry("a", "100")
                     .containsEntry("service.name", "your-service");
             });
+    }
+
+    @Test
+    void resourceDisabledKeysDefault() {
+        OtlpConfig config = k -> null;
+        assertThat(config.resourceDisabledKeys()).isEmpty();
+    }
+
+    @Test
+    void resourceDisabledKeysInputParsing() {
+        OtlpConfig config = k -> " key1 , ,key2,";
+        assertThat(config.resourceDisabledKeys()).containsExactlyInAnyOrder("key1", "key2");
+    }
+
+    @Test
+    void resourceDisabledKeysFromEnvironmentVariable() throws Exception {
+        withEnvironmentVariables("OTEL_RESOURCE_DISABLED_KEYS", "a,b")
+            .execute(() -> assertThat(OtlpConfig.DEFAULT.resourceDisabledKeys()).containsExactlyInAnyOrder("a", "b"));
+    }
+
+    @Test
+    void resourceDisabledKeysFromGetTakePrecedenceOverEnvironmentVariable() throws Exception {
+        Map<String, String> map = Collections.singletonMap("otlp.resourceDisabledKeys", "c");
+        OtlpConfig config = map::get;
+        withEnvironmentVariables("OTEL_RESOURCE_DISABLED_KEYS", "a,b")
+            .execute(() -> assertThat(config.resourceDisabledKeys()).containsExactly("c"));
     }
 
     @Test
