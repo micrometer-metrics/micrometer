@@ -232,6 +232,29 @@ class KafkaMetricsTest {
     }
 
     @Test
+    void shouldNotBindMeterWithLessTags() {
+        Supplier<Map<MetricName, ? extends Metric>> supplier = () -> {
+            MetricName firstName = new MetricName("a", "b", "c", Collections.emptyMap());
+            KafkaMetric firstMetric = new KafkaMetric(this, firstName, new Value(), new MetricConfig(), Time.SYSTEM);
+            Map<String, String> tags = new LinkedHashMap<>();
+            tags.put("key0", "value0");
+            MetricName secondName = new MetricName("a", "b", "c", tags);
+            KafkaMetric secondMetric = new KafkaMetric(this, secondName, new Value(), new MetricConfig(), Time.SYSTEM);
+            Map<MetricName, KafkaMetric> metrics = new LinkedHashMap<>();
+            metrics.put(secondName, secondMetric);
+            metrics.put(firstName, firstMetric);
+            return metrics;
+        };
+        kafkaMetrics = new KafkaMetrics(supplier);
+        MeterRegistry registry = new SimpleMeterRegistry();
+
+        kafkaMetrics.bindTo(registry);
+        assertThat(registry.getMeters()).hasSize(1);
+        assertThat(registry.getMeters().get(0).getId().getTags()).hasSize(2); // version +
+                                                                              // key0
+    }
+
+    @Test
     void shouldBindMetersWithSameTags() {
         Supplier<Map<MetricName, ? extends Metric>> supplier = () -> {
             Map<String, String> firstTags = new LinkedHashMap<>();
