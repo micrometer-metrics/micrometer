@@ -43,8 +43,6 @@ class OtlpMetricConverter {
 
     private final Clock clock;
 
-    private final Duration step;
-
     private final AggregationTemporality aggregationTemporality;
 
     private final io.opentelemetry.proto.metrics.v1.AggregationTemporality otlpAggregationTemporality;
@@ -57,19 +55,39 @@ class OtlpMetricConverter {
 
     private final Map<MetricMetaData, Metric.Builder> metricTypeBuilderMap = new HashMap<>();
 
+    private final long deltaStartTimeUnixNano;
+
     private final long deltaTimeUnixNano;
 
     OtlpMetricConverter(Clock clock, Duration step, TimeUnit baseTimeUnit,
             AggregationTemporality aggregationTemporality, NamingConvention namingConvention,
             boolean publishMaxGaugeForHistograms) {
+        this(clock, step, baseTimeUnit, aggregationTemporality, namingConvention, publishMaxGaugeForHistograms, false);
+    }
+
+    /**
+     * @param partialStep whether the meters hold the values of the current step instead
+     * of the last completed one, which is the case after the closing rollover
+     */
+    OtlpMetricConverter(Clock clock, Duration step, TimeUnit baseTimeUnit,
+            AggregationTemporality aggregationTemporality, NamingConvention namingConvention,
+            boolean publishMaxGaugeForHistograms, boolean partialStep) {
         this.clock = clock;
-        this.step = step;
         this.aggregationTemporality = aggregationTemporality;
         this.otlpAggregationTemporality = AggregationTemporality.toOtlpAggregationTemporality(aggregationTemporality);
         this.baseTimeUnit = baseTimeUnit;
         this.namingConvention = namingConvention;
         this.publishMaxGaugeForHistograms = publishMaxGaugeForHistograms;
-        this.deltaTimeUnixNano = (clock.wallTime() / step.toMillis()) * step.toNanos();
+        long wallTime = clock.wallTime();
+        long stepStartTimeUnixNano = (wallTime / step.toMillis()) * step.toNanos();
+        if (partialStep) {
+            this.deltaStartTimeUnixNano = stepStartTimeUnixNano;
+            this.deltaTimeUnixNano = TimeUnit.MILLISECONDS.toNanos(wallTime);
+        }
+        else {
+            this.deltaStartTimeUnixNano = stepStartTimeUnixNano - step.toNanos();
+            this.deltaTimeUnixNano = stepStartTimeUnixNano;
+        }
     }
 
     void addMeters(List<Meter> meters) {
@@ -343,7 +361,7 @@ class OtlpMetricConverter {
     }
 
     private long getStartTimeNanos(Meter meter) {
-        return isDelta() ? deltaTimeUnixNano - step.toNanos() : ((StartTimeAwareMeter) meter).getStartTimeNanos();
+        return isDelta() ? deltaStartTimeUnixNano : ((StartTimeAwareMeter) meter).getStartTimeNanos();
     }
 
     private long getTimeUnixNano() {

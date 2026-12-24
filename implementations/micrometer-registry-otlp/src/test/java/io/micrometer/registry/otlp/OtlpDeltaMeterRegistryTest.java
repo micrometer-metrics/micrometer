@@ -22,11 +22,13 @@ import io.micrometer.core.instrument.binder.BaseUnits;
 import io.micrometer.core.instrument.distribution.CountAtBucket;
 import io.micrometer.core.instrument.distribution.HistogramSnapshot;
 import io.micrometer.core.instrument.util.TimeUtils;
+import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest;
 import io.opentelemetry.proto.metrics.v1.*;
 import io.opentelemetry.proto.metrics.v1.SummaryDataPoint.ValueAtQuantile;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.testcontainers.shaded.com.google.common.util.concurrent.AtomicDouble;
 
 import java.time.Duration;
@@ -48,6 +50,9 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 class OtlpDeltaMeterRegistryTest extends OtlpMeterRegistryTest {
 
@@ -801,6 +806,49 @@ class OtlpDeltaMeterRegistryTest extends OtlpMeterRegistryTest {
         assertThat(registry.publishedFunctionCounterCounts.pop()).isEqualTo(3);
         assertThat(registry.publishedFunctionTimerCounts.pop()).isEqualTo(2);
         assertThat(registry.publishedFunctionTimerTotals.pop()).isEqualTo(24);
+    }
+
+    @Test
+    void finalPushHasTimeWindowOfPartialStep() throws Exception {
+        OtlpMetricsSender metricsSender = mock(OtlpMetricsSender.class);
+        OtlpMeterRegistry registry = OtlpMeterRegistry.builder(otlpConfig())
+            .clock(clock)
+            .metricsSender(metricsSender)
+            .build();
+        Counter counter = registry.counter("counter");
+        counter.increment();
+
+        stepOverNStep(1);
+        registry.publish();
+
+        // set clock to middle of second step and record some more
+        clock.add(otlpConfig().step().dividedBy(2));
+        counter.increment(2);
+
+        // shutdown
+        registry.close();
+
+        ArgumentCaptor<OtlpMetricsSender.Request> requests = ArgumentCaptor.forClass(OtlpMetricsSender.Request.class);
+        verify(metricsSender, times(2)).send(requests.capture());
+        NumberDataPoint lastFullStep = sumDataPoint(requests.getAllValues().get(0));
+        NumberDataPoint partialStep = sumDataPoint(requests.getAllValues().get(1));
+
+        assertThat(lastFullStep.getAsDouble()).isEqualTo(1);
+        assertThat(lastFullStep.getStartTimeUnixNano()).isEqualTo(TimeUnit.MINUTES.toNanos(1));
+        assertThat(lastFullStep.getTimeUnixNano()).isEqualTo(TimeUnit.MINUTES.toNanos(2));
+
+        assertThat(partialStep.getAsDouble()).isEqualTo(2);
+        assertThat(partialStep.getStartTimeUnixNano()).isEqualTo(lastFullStep.getTimeUnixNano());
+        assertThat(partialStep.getTimeUnixNano()).isEqualTo(MILLISECONDS.toNanos(clock.wallTime()));
+    }
+
+    private static NumberDataPoint sumDataPoint(OtlpMetricsSender.Request request) throws Exception {
+        return ExportMetricsServiceRequest.parseFrom(request.getMetricsData())
+            .getResourceMetrics(0)
+            .getScopeMetrics(0)
+            .getMetrics(0)
+            .getSum()
+            .getDataPoints(0);
     }
 
     @Test
