@@ -41,6 +41,14 @@ NOTE: The version is not needed for this dependency since it is defined by the B
 
 Metrics are rate-aggregated and pushed to InfluxDB on a periodic interval. Rate aggregation performed by the registry yields datasets that are quite similar to those produced by Telegraf. The following example configures a meter registry for InfluxDB:
 
+=== Percentiles and histograms
+
+The Influx registry publishes timers and distribution summaries as `metric_type=histogram` points. Each point carries the aggregated `sum`, `count`, `mean`, and `upper` (maximum) fields. For example, a timer is written as `<name>,metric_type=histogram sum=...,count=...,mean=...,upper=...`.
+
+The registry does not write explicit percentile fields or histogram bucket boundaries. Consequently, a percentile cannot be computed from the data that the Influx registry publishes: there are no per-bucket counts in InfluxDB to feed a percentile query. If your application requires percentile queries, use a registry that publishes histogram buckets, such as xref:./prometheus.adoc[Prometheus] with xref:../concepts/histogram-quantiles.adoc[percentile histograms] enabled.
+
+NOTE: These fields are rate-aggregated over the registry's `step`, so each point describes one publishing interval rather than the whole lifetime of the process.
+
 .InfluxDB 1.x configuration example
 [source, java]
 ----
