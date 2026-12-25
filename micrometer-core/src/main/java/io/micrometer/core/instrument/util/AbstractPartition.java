@@ -49,7 +49,7 @@ public abstract class AbstractPartition<T> extends AbstractList<List<T>> {
     @Override
     public List<T> get(int index) {
         int start = index * partitionSize;
-        int end = Math.min(start + partitionSize, delegate.size());
+        int end = (int) Math.min((long) start + partitionSize, delegate.size());
         return delegate.subList(start, end);
     }
 
