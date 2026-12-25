@@ -17,8 +17,8 @@ package io.micrometer.observation;
 
 import org.jspecify.annotations.Nullable;
 
-import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 
 /**
  * No-op implementation of {@link ObservationRegistry.ObservationConfig} so that we can
@@ -55,7 +55,7 @@ final class NoopObservationConfig extends ObservationRegistry.ObservationConfig 
     }
 
     @Override
-    Collection<ObservationHandler<?>> getObservationHandlers() {
+    List<ObservationHandler<?>> getObservationHandlers() {
         return Collections.emptyList();
     }
 
