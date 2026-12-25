@@ -69,6 +69,29 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
         this(new RecordingConfig(), tags);
     }
 
+    /**
+     * Creates a {@code VirtualThreadMetrics} instance with a custom pinned event
+     * threshold.
+     * @param pinnedThreshold the minimum duration a virtual thread must be pinned for
+     * the event to be captured; must not be null
+     * @since 1.15.0
+     */
+    public VirtualThreadMetrics(Duration pinnedThreshold) {
+        this(new RecordingConfig(pinnedThreshold), emptyList());
+    }
+
+    /**
+     * Creates a {@code VirtualThreadMetrics} instance with a custom pinned event
+     * threshold and tags.
+     * @param pinnedThreshold the minimum duration a virtual thread must be pinned for
+     * the event to be captured; must not be null
+     * @param tags tags to apply to all metrics
+     * @since 1.15.0
+     */
+    public VirtualThreadMetrics(Duration pinnedThreshold, Iterable<Tag> tags) {
+        this(new RecordingConfig(pinnedThreshold), tags);
+    }
+
     private VirtualThreadMetrics(RecordingConfig config, Iterable<Tag> tags) {
         this(config, tags, FlightRecorder.isAvailable());
     }
@@ -76,6 +99,11 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
     // VisibleForTesting
     VirtualThreadMetrics(Iterable<Tag> tags, boolean flightRecorderAvailable) {
         this(new RecordingConfig(), tags, flightRecorderAvailable);
+    }
+
+    // VisibleForTesting
+    VirtualThreadMetrics(Duration pinnedThreshold, Iterable<Tag> tags, boolean flightRecorderAvailable) {
+        this(new RecordingConfig(pinnedThreshold), tags, flightRecorderAvailable);
     }
 
     private VirtualThreadMetrics(RecordingConfig config, Iterable<Tag> tags, boolean flightRecorderAvailable) {
@@ -178,8 +206,18 @@ public class VirtualThreadMetrics implements MeterBinder, Closeable {
     }
 
     private record RecordingConfig(Duration maxAge, long maxSizeBytes, Duration pinnedThreshold) {
+        private static final Duration DEFAULT_MAX_AGE = Duration.ofSeconds(5);
+
+        private static final long DEFAULT_MAX_SIZE_BYTES = 10L * 1024 * 1024;
+
+        private static final Duration DEFAULT_PINNED_THRESHOLD = Duration.ofMillis(20);
+
         private RecordingConfig() {
-            this(Duration.ofSeconds(5), 10L * 1024 * 1024, Duration.ofMillis(20));
+            this(DEFAULT_MAX_AGE, DEFAULT_MAX_SIZE_BYTES, DEFAULT_PINNED_THRESHOLD);
+        }
+
+        private RecordingConfig(Duration pinnedThreshold) {
+            this(DEFAULT_MAX_AGE, DEFAULT_MAX_SIZE_BYTES, pinnedThreshold);
         }
 
         private RecordingConfig {
