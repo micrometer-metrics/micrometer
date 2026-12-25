@@ -156,6 +156,26 @@ public class TestObservationRegistryAssert
     }
 
     /**
+     * Verifies that no invalid {@link Observation}s were recorded by the validator.
+     * @return {@code this} assertion object.
+     * @throws AssertionError if the actual value is {@code null}.
+     * @throws AssertionError if any invalid {@link Observation}s were recorded
+     * @since 1.19.0
+     */
+    public TestObservationRegistryAssert doesNotHaveAnyInvalidObservations() {
+        isNotNull();
+        Queue<InvalidObservationException> invalidObservations = this.actual.getInvalidObservations();
+        if (!invalidObservations.isEmpty()) {
+            String details = invalidObservations.stream()
+                .map(InvalidObservationException::toString)
+                .collect(Collectors.joining("\n\n"));
+            failWithMessage("Expected no invalid observations, but found <%d>:%n%s", invalidObservations.size(),
+                    details);
+        }
+        return this;
+    }
+
+    /**
      * Verifies that all handled contexts satisfy the provided lambda.
      * @param contextConsumer lambda to assert all handled contexts
      * @return this
