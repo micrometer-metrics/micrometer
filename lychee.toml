@@ -42,6 +42,9 @@ exclude = [
 	"^https://bugs\\.openjdk\\.org/.*$",
 	"^https://docs\\.splunk\\.com/.*$",
 
+	# New Relic accepts events at /v1/accounts/{id}/events, not at the collector root
+	"^https://insights-collector\\.newrelic\\.com/$",
+
 	# Decommissioned endpoints
 	"^https://ingest\\.signalfx\\.com/$",
 	"^https://docs\\.signalfx\\.com/.*$",
