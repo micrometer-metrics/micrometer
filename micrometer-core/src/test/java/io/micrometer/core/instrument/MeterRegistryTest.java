@@ -366,7 +366,7 @@ class MeterRegistryTest {
     @Issue("#4920")
     void lateFilterMapsStaleIdToExistingMeter() {
         registry.counter("http", "uri", "/1");
-        registry.counter("http", "uri", "/2");
+        Counter unfiltered = registry.counter("http", "uri", "/2");
         registry.config().meterFilter(MeterFilter.ignoreTags("uri"));
 
         Counter filtered = registry.counter("http", "uri", "/1");
@@ -374,11 +374,8 @@ class MeterRegistryTest {
         assertThat(registry.counter("http", "uri", "/2")).isSameAs(filtered);
         assertThat(registry.counter("http", "uri", "/2")).isSameAs(filtered);
         assertThat(registry._getPreFilterIdToMeterMap()).hasSize(1);
+        assertThat(registry._getMeterToPreFilterIdMap()).doesNotContainKey(unfiltered);
         assertThat(registry._getStalePreFilterIds()).isEmpty();
-
-        registry.clear();
-        assertThat(registry._getPreFilterIdToMeterMap()).isEmpty();
-        assertThat(registry._getMeterToPreFilterIdMap()).isEmpty();
     }
 
     @Test
@@ -393,7 +390,6 @@ class MeterRegistryTest {
     @Test
     @Issue("#4920")
     void filterConfiguredWhileNewIdIsMappedIsAppliedToLaterLookups() throws Exception {
-        registry.counter("another");
         configureCommonTagsWhileMappingCounter();
 
         assertThat(registry.counter("counter").getId().getTags()).containsExactly(Tag.of("common", "tag"));

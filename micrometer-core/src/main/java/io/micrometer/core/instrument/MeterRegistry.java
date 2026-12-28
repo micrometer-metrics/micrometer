@@ -697,10 +697,10 @@ public abstract class MeterRegistry {
         if (m != null && !isStaleId(id)) {
             return m.getId();
         }
-        return mapId(id, filters);
+        return mapId(id);
     }
 
-    private Meter.Id mapId(Meter.Id id, MeterFilter[] filters) {
+    private Meter.Id mapId(Meter.Id id) {
         if (id.syntheticAssociation() != null) {
             return id;
         }
@@ -721,15 +721,15 @@ public abstract class MeterRegistry {
             return m;
         }
 
-        MeterFilter[] mappingFilters = filters;
-        Meter.Id mappedId = mapId(originalId, mappingFilters);
+        MeterFilter[] filtersBeforeMapping = filters;
+        Meter.Id mappedId = mapId(originalId);
         m = meterMap.get(mappedId);
 
         if (m != null) {
             if (isStaleId(originalId)) {
                 synchronized (meterMapLock) {
                     // The id stays stale if a MeterFilter was configured since mapping it
-                    if (filters == mappingFilters && isStaleId(originalId)) {
+                    if (filters == filtersBeforeMapping && isStaleId(originalId)) {
                         if (preFilterIdToMeterMap.get(originalId) != m) {
                             meterToPreFilterIdMap.remove(preFilterIdToMeterMap.remove(originalId));
                         }
@@ -777,7 +777,7 @@ public abstract class MeterRegistry {
                     meterMap.put(mappedId, m);
                     preFilterIdToMeterMap.put(originalId, m);
                     meterToPreFilterIdMap.put(m, originalId);
-                    if (filters == mappingFilters) {
+                    if (filters == filtersBeforeMapping) {
                         unmarkStaleId(originalId);
                     }
                     else {
@@ -859,7 +859,7 @@ public abstract class MeterRegistry {
     public @Nullable Meter removeByPreFilterId(Meter.Id preFilterId) {
         final Meter meterToRemove = preFilterIdToMeterMap.get(preFilterId);
         if (meterToRemove == null)
-            return remove(mapId(preFilterId, filters));
+            return remove(mapId(preFilterId));
         return remove(meterToRemove);
     }
 
