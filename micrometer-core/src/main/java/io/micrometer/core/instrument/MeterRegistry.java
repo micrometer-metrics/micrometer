@@ -121,8 +121,7 @@ public abstract class MeterRegistry {
 
     /**
      * Only needed when MeterFilter configured after Meters registered. Write/remove
-     * guarded by meterMapLock, remove in {@link #unmarkStaleId(Meter.Id)} and other
-     * operations unguarded
+     * guarded by meterMapLock, other operations unguarded
      */
     private final Set<Meter.Id> stalePreFilterIds = new HashSet<>();
 
@@ -698,10 +697,10 @@ public abstract class MeterRegistry {
         if (m != null && !isStaleId(id)) {
             return m.getId();
         }
-        return mapId(id);
+        return mapId(id, filters);
     }
 
-    private Meter.Id mapId(Meter.Id id) {
+    private Meter.Id mapId(Meter.Id id, MeterFilter[] filters) {
         if (id.syntheticAssociation() != null) {
             return id;
         }
@@ -722,14 +721,21 @@ public abstract class MeterRegistry {
             return m;
         }
 
-        Meter.Id mappedId = mapId(originalId);
+        MeterFilter[] mappingFilters = filters;
+        Meter.Id mappedId = mapId(originalId, mappingFilters);
         m = meterMap.get(mappedId);
 
         if (m != null) {
-            // If the mapping exists and the meter is marked stale, then this meter is no
-            // longer stale.
             if (isStaleId(originalId)) {
-                unmarkStaleId(originalId);
+                synchronized (meterMapLock) {
+                    // The id stays stale if a MeterFilter was configured since mapping it
+                    if (filters == mappingFilters && isStaleId(originalId)) {
+                        if (preFilterIdToMeterMap.get(originalId) != m) {
+                            meterToPreFilterIdMap.remove(preFilterIdToMeterMap.remove(originalId));
+                        }
+                        unmarkStaleId(originalId);
+                    }
+                }
             }
             checkAndWarnAboutDoubleRegistration(m);
         }
@@ -771,7 +777,12 @@ public abstract class MeterRegistry {
                     meterMap.put(mappedId, m);
                     preFilterIdToMeterMap.put(originalId, m);
                     meterToPreFilterIdMap.put(m, originalId);
-                    unmarkStaleId(originalId);
+                    if (filters == mappingFilters) {
+                        unmarkStaleId(originalId);
+                    }
+                    else {
+                        stalePreFilterIds.add(originalId);
+                    }
                 }
             }
         }
@@ -848,7 +859,7 @@ public abstract class MeterRegistry {
     public @Nullable Meter removeByPreFilterId(Meter.Id preFilterId) {
         final Meter meterToRemove = preFilterIdToMeterMap.get(preFilterId);
         if (meterToRemove == null)
-            return remove(mapId(preFilterId));
+            return remove(mapId(preFilterId, filters));
         return remove(meterToRemove);
     }
 
@@ -932,17 +943,17 @@ public abstract class MeterRegistry {
          * @param filter The filter to add to the registry.
          * @return This configuration instance.
          */
-        public synchronized Config meterFilter(MeterFilter filter) {
+        public Config meterFilter(MeterFilter filter) {
             if (!meterMap.isEmpty()) {
                 logWarningAboutLateFilter();
-                synchronized (meterMapLock) {
-                    stalePreFilterIds.addAll(preFilterIdToMeterMap.keySet());
-                }
             }
-            MeterFilter[] newFilters = new MeterFilter[filters.length + 1];
-            System.arraycopy(filters, 0, newFilters, 0, filters.length);
-            newFilters[filters.length] = filter;
-            filters = newFilters;
+            synchronized (meterMapLock) {
+                stalePreFilterIds.addAll(preFilterIdToMeterMap.keySet());
+                MeterFilter[] newFilters = new MeterFilter[filters.length + 1];
+                System.arraycopy(filters, 0, newFilters, 0, filters.length);
+                newFilters[filters.length] = filter;
+                filters = newFilters;
+            }
             return this;
         }
 
