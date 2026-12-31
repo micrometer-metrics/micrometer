@@ -39,6 +39,7 @@ import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.netty.Connection;
 import reactor.netty.tcp.TcpClient;
 import reactor.netty.udp.UdpClient;
@@ -46,9 +47,11 @@ import reactor.util.context.Context;
 import reactor.util.context.ContextView;
 import reactor.util.retry.Retry;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.PortUnreachableException;
 import java.net.SocketAddress;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
@@ -86,6 +89,8 @@ public class StatsdMeterRegistry extends MeterRegistry {
 
     private final WarnThenDebugLogger portUnreachableLogger = new WarnThenDebugLogger(StatsdMeterRegistry.class);
 
+    private final WarnThenDebugLogger hostResolutionLogger = new WarnThenDebugLogger(StatsdMeterRegistry.class);
+
     private final StatsdConfig statsdConfig;
 
     private final HierarchicalNameMapper nameMapper;
@@ -113,6 +118,12 @@ public class StatsdMeterRegistry extends MeterRegistry {
      */
     private final Disposable.Swap lineSinkSubscription = Disposables.swap();
 
+    /**
+     * The periodic host resolution, if enabled. Kept so that {@link #stop()} can cancel
+     * it.
+     */
+    private final Disposable.Swap hostResolution = Disposables.swap();
+
     private @Nullable Channel flushableChannel;
 
     private Disposable.Swap meterPoller = Disposables.swap();
@@ -120,6 +131,12 @@ public class StatsdMeterRegistry extends MeterRegistry {
     private @Nullable BiFunction<Meter.Id, DistributionStatisticConfig, StatsdLineBuilder> lineBuilderFunction;
 
     private @Nullable Consumer<String> lineSink;
+
+    /**
+     * Resolves the host when checking whether its address has changed. See
+     * {@link StatsdConfig#hostResolutionInterval()}. Replaceable for tests.
+     */
+    volatile HostResolver hostResolver = InetAddress::getByName;
 
     /**
      * Set on a connection's channel by whoever first decides what happens after that
@@ -253,8 +270,10 @@ public class StatsdMeterRegistry extends MeterRegistry {
                     publisher = this.processor;
                 }
                 if (statsdConfig.protocol() == StatsdProtocol.UDP) {
-                    prepareUdpClient(publisher,
-                            () -> InetSocketAddress.createUnresolved(statsdConfig.host(), statsdConfig.port()));
+                    AtomicReference<SocketAddress> remoteAddress = new AtomicReference<>(
+                            InetSocketAddress.createUnresolved(statsdConfig.host(), statsdConfig.port()));
+                    prepareUdpClient(publisher, remoteAddress::get);
+                    startHostResolution(remoteAddress);
                 }
                 else if (statsdConfig.protocol() == StatsdProtocol.UDS_DATAGRAM) {
                     prepareUdpClient(publisher, () -> new DomainSocketAddress(statsdConfig.host()));
@@ -345,6 +364,45 @@ public class StatsdMeterRegistry extends MeterRegistry {
             });
     }
 
+    /**
+     * Resolve the host again every {@link StatsdConfig#hostResolutionInterval()} and, if
+     * it resolves to a different address than the current connection's, send to the new
+     * address from then on.
+     */
+    private void startHostResolution(AtomicReference<SocketAddress> remoteAddress) {
+        Duration interval = statsdConfig.hostResolutionInterval();
+        if (interval.isZero() || interval.isNegative()) {
+            return;
+        }
+        // resolving the host can block, so keep it off the Netty event loop
+        hostResolution.update(Flux.interval(interval, Schedulers.boundedElastic())
+            .subscribe(tick -> switchIfHostAddressChanged(remoteAddress)));
+    }
+
+    private void switchIfHostAddressChanged(AtomicReference<SocketAddress> remoteAddress) {
+        InetAddress resolvedAddress;
+        try {
+            resolvedAddress = hostResolver.resolve(statsdConfig.host());
+        }
+        catch (UnknownHostException e) {
+            hostResolutionLogger.log(() -> "Failed to resolve StatsD host " + statsdConfig.host(), e);
+            return;
+        }
+        Disposable connection = statsdConnection.get();
+        if (!(connection instanceof Connection) || connection.isDisposed()) {
+            return;
+        }
+        SocketAddress connectedAddress = ((Connection) connection).channel().remoteAddress();
+        if (connectedAddress instanceof InetSocketAddress
+                && resolvedAddress.equals(((InetSocketAddress) connectedAddress).getAddress())) {
+            return;
+        }
+        // the next connection goes to the new address; closing this one makes the
+        // disconnect callback connect again
+        remoteAddress.set(new InetSocketAddress(resolvedAddress, statsdConfig.port()));
+        connection.dispose();
+    }
+
     private void startPolling() {
         meterPoller.update(Flux.interval(statsdConfig.pollingFrequency()).doOnEach(n -> poll()).subscribe());
     }
@@ -360,6 +418,10 @@ public class StatsdMeterRegistry extends MeterRegistry {
             Disposable lineSinkSub = lineSinkSubscription.get();
             if (lineSinkSub != null) {
                 lineSinkSub.dispose();
+            }
+            Disposable resolution = hostResolution.get();
+            if (resolution != null) {
+                resolution.dispose();
             }
             if (this.flushableChannel != null) {
                 this.flushableChannel.flush();
@@ -621,6 +683,13 @@ public class StatsdMeterRegistry extends MeterRegistry {
         public StatsdMeterRegistry build() {
             return new StatsdMeterRegistry(config, nameMapper, namingConvention, clock, lineBuilderFunction, lineSink);
         }
+
+    }
+
+    @FunctionalInterface
+    interface HostResolver {
+
+        InetAddress resolve(String host) throws UnknownHostException;
 
     }
 
