@@ -22,6 +22,7 @@ import com.github.benmanes.caffeine.cache.stats.CacheStats;
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
+import io.micrometer.core.instrument.config.MeterFilter;
 import io.micrometer.core.instrument.TimeGauge;
 import io.micrometer.core.instrument.search.MeterNotFoundException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -173,6 +174,106 @@ class CaffeineCacheMetricsTest extends AbstractCacheMetricsTest {
     @Test
     void returnPutCount() {
         assertThat(metrics.putCount()).isEqualTo(cache.stats().loadCount());
+    }
+
+    @Test
+    void unbindRemovesRegisteredMetrics() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        CaffeineCacheMetrics<String, String, Cache<String, String>> metrics = new CaffeineCacheMetrics<>(cache,
+                "testCache", expectedTag);
+
+        metrics.bindTo(registry);
+        assertThat(registry.getMeters()).isNotEmpty();
+
+        metrics.unbind(registry);
+
+        assertThat(registry.getMeters()).isEmpty();
+    }
+
+    @Test
+    void unbindDoesNotRemoveMetricsRegisteredByOtherBinder() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        LoadingCache<String, String> otherCache = Caffeine.newBuilder().recordStats().build(key -> "");
+        CaffeineCacheMetrics<String, String, Cache<String, String>> first = new CaffeineCacheMetrics<>(cache, "first",
+                expectedTag);
+        CaffeineCacheMetrics<String, String, Cache<String, String>> second = new CaffeineCacheMetrics<>(otherCache,
+                "second", expectedTag);
+
+        first.bindTo(registry);
+        second.bindTo(registry);
+
+        first.unbind(registry);
+
+        assertThat(registry.find("cache.size").tag("cache", "first").gauge()).isNull();
+        assertThat(registry.find("cache.eviction.weight").tag("cache", "first").functionCounter()).isNull();
+        assertThat(registry.find("cache.load.duration").tag("cache", "first").timeGauge()).isNull();
+        assertThat(registry.find("cache.size").tag("cache", "second").gauge()).isNotNull();
+        assertThat(registry.find("cache.eviction.weight").tag("cache", "second").functionCounter()).isNotNull();
+        assertThat(registry.find("cache.load.duration").tag("cache", "second").timeGauge()).isNotNull();
+    }
+
+    @Test
+    void unbindAllowsReplacingCacheWithSameNameAndTags() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        LoadingCache<String, String> firstCache = Caffeine.newBuilder().recordStats().build(key -> "");
+        CaffeineCacheMetrics<String, String, Cache<String, String>> first = new CaffeineCacheMetrics<>(firstCache,
+                "testCache", expectedTag);
+        first.bindTo(registry);
+        firstCache.put("a", "1");
+        assertThat(registry.get("cache.size").gauge().value()).isOne();
+
+        first.unbind(registry);
+        LoadingCache<String, String> secondCache = Caffeine.newBuilder().recordStats().build(key -> "");
+        CaffeineCacheMetrics<String, String, Cache<String, String>> second = new CaffeineCacheMetrics<>(secondCache,
+                "testCache", expectedTag);
+        second.bindTo(registry);
+
+        assertThat(registry.get("cache.size").gauge().value()).isZero();
+    }
+
+    @Test
+    void unbindOnlyRemovesMetersFromGivenRegistry() {
+        MeterRegistry first = new SimpleMeterRegistry();
+        MeterRegistry second = new SimpleMeterRegistry();
+        CaffeineCacheMetrics<String, String, Cache<String, String>> metrics = new CaffeineCacheMetrics<>(cache,
+                "testCache", expectedTag);
+        metrics.bindTo(first);
+        metrics.bindTo(second);
+
+        metrics.unbind(first);
+
+        assertThat(first.getMeters()).isEmpty();
+        assertThat(second.getMeters()).isNotEmpty();
+    }
+
+    @Test
+    void repeatedBindAndUnbindIsIdempotent() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        CaffeineCacheMetrics<String, String, Cache<String, String>> metrics = new CaffeineCacheMetrics<>(cache,
+                "testCache", expectedTag);
+
+        metrics.bindTo(registry);
+        metrics.bindTo(registry);
+        metrics.unbind(registry);
+        assertThat(registry.getMeters()).isEmpty();
+
+        metrics.unbind(registry);
+        metrics.bindTo(registry);
+        assertThat(registry.getMeters()).isNotEmpty();
+    }
+
+    @Test
+    void unbindHandlesDeniedMeters() {
+        MeterRegistry registry = new SimpleMeterRegistry();
+        registry.config().meterFilter(MeterFilter.deny(id -> id.getName().equals("cache.size")));
+        CaffeineCacheMetrics<String, String, Cache<String, String>> metrics = new CaffeineCacheMetrics<>(cache,
+                "testCache", expectedTag);
+
+        metrics.bindTo(registry);
+        assertThat(registry.find("cache.size").gauge()).isNull();
+        metrics.unbind(registry);
+
+        assertThat(registry.getMeters()).isEmpty();
     }
 
 }
