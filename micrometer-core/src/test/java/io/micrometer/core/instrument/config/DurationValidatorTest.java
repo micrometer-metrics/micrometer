@@ -55,6 +55,19 @@ class DurationValidatorTest {
     }
 
     @Test
+    void hugeAmountIsParsedExactly() {
+        assertThat(validate("dur", "10000000000000000000ns").get())
+            .isEqualByComparingTo(Duration.ofSeconds(10));
+        assertThat(validate("dur", "9223372036854775807ns").get())
+            .isEqualByComparingTo(Duration.ofNanos(Long.MAX_VALUE));
+    }
+
+    @Test
+    void overflowingDurationIsInvalidRatherThanThrowing() {
+        assertThat(validate("dur", "999999999999999999d").isInvalid()).isTrue();
+    }
+
+    @Test
     void blankValueIsInvalid() {
         assertThat(validate("dur", " ").isInvalid()).isTrue();
         assertThat(validate("dur", "").isInvalid()).isTrue();
