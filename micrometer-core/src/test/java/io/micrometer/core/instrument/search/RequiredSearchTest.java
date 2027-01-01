@@ -17,12 +17,14 @@ package io.micrometer.core.instrument.search;
 
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.TimeGauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -86,6 +88,23 @@ class RequiredSearchTest {
         assertThatThrownBy(() -> RequiredSearch.in(registry).name(n -> n.contains("counter")).gauge())
             .isInstanceOf(MeterNotFoundException.class)
             .hasMessageContaining("Expected to find a gauge. The only type found was a counter");
+    }
+
+    @Test
+    void nameMatchesSingleWrongTypeWhenTimeGaugeIsRequired() {
+        assertThatThrownBy(() -> RequiredSearch.in(registry).name("my.timer").timeGauge())
+            .isInstanceOf(MeterNotFoundException.class)
+            .hasMessageContaining("Expected to find a time gauge. The only type found was a timer");
+    }
+
+    @Test
+    void nameMatchesTimeGaugeWhenCounterIsRequired() {
+        TimeGauge.builder("my.time.gauge", new AtomicInteger(), TimeUnit.SECONDS, AtomicInteger::doubleValue)
+            .register(registry);
+
+        assertThatThrownBy(() -> RequiredSearch.in(registry).name("my.time.gauge").counter())
+            .isInstanceOf(MeterNotFoundException.class)
+            .hasMessageContaining("Expected to find a counter. The only type found was a time gauge");
     }
 
     @Test

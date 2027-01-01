@@ -223,6 +223,8 @@ public class MeterNotFoundException extends RuntimeException {
         private String meterTypeName(Class<?> meterType) {
             if (Counter.class.isAssignableFrom(meterType))
                 return "counter";
+            else if (TimeGauge.class.isAssignableFrom(meterType))
+                return "time gauge";
             else if (Gauge.class.isAssignableFrom(meterType))
                 return "gauge";
             else if (LongTaskTimer.class.isAssignableFrom(meterType))
@@ -233,8 +235,6 @@ public class MeterNotFoundException extends RuntimeException {
                 return "function timer";
             else if (FunctionCounter.class.isAssignableFrom(meterType))
                 return "function counter";
-            else if (TimeGauge.class.isAssignableFrom(meterType))
-                return "time gauge";
             else if (DistributionSummary.class.isAssignableFrom(meterType))
                 return "distribution summary";
             else
