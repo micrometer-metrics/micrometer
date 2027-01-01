@@ -68,8 +68,7 @@ class Log4j2MetricsTest {
         new Log4j2Metrics().bindTo(registry);
 
         for (String level : new String[] { "fatal", "error", "warn", "info", "debug", "trace" }) {
-            assertThat(registry.get("log4j2.events").tags("level", level).functionCounter().count())
-                .isEqualTo(0.0);
+            assertThat(registry.get("log4j2.events").tags("level", level).functionCounter().count()).isEqualTo(0.0);
         }
     }
 
