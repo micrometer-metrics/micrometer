@@ -189,4 +189,38 @@ public class MeterRegistryConcurrencyTest {
 
     }
 
+    /*
+     * A lookup concurrent with the late configuration of a MeterFilter may return the
+     * stale meter, but lookups after that must apply the new MeterFilter.
+     */
+    // @Issue("gh-4920")
+    @JCStressTest
+    @Outcome(id = "tag", expect = Expect.ACCEPTABLE, desc = "late filter applied")
+    @Outcome(id = "null", expect = Expect.FORBIDDEN, desc = "late filter lost")
+    @State
+    public static class ConfigureLateMeterFilterWithExistingMeterLookup {
+
+        MeterRegistry registry = new SimpleMeterRegistry();
+
+        public ConfigureLateMeterFilterWithExistingMeterLookup() {
+            registry.counter("counter");
+        }
+
+        @Actor
+        public void actor1() {
+            registry.counter("counter");
+        }
+
+        @Actor
+        public void actor2() {
+            registry.config().commonTags("common", "tag");
+        }
+
+        @Arbiter
+        public void arbiter(L_Result r) {
+            r.r1 = registry.counter("counter").getId().getTag("common");
+        }
+
+    }
+
 }

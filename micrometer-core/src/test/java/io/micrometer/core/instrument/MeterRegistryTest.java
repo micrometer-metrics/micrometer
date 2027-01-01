@@ -26,6 +26,11 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import javax.annotation.Nonnull;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -355,6 +360,69 @@ class MeterRegistryTest {
             .describedAs("If the meter-filter doesn't alter the meter creation, meters are never unmarked "
                     + "from staleness and we end up paying the additional cost every time")
             .isEmpty();
+    }
+
+    @Test
+    @Issue("#4920")
+    void lateFilterMapsStaleIdToExistingMeter() {
+        registry.counter("http", "uri", "/1");
+        Counter unfiltered = registry.counter("http", "uri", "/2");
+        registry.config().meterFilter(MeterFilter.ignoreTags("uri"));
+
+        Counter filtered = registry.counter("http", "uri", "/1");
+        assertThat(filtered.getId().getTags()).isEmpty();
+        assertThat(registry.counter("http", "uri", "/2")).isSameAs(filtered);
+        assertThat(registry.counter("http", "uri", "/2")).isSameAs(filtered);
+        assertThat(registry._getPreFilterIdToMeterMap()).hasSize(1);
+        assertThat(registry._getMeterToPreFilterIdMap()).doesNotContainKey(unfiltered);
+        assertThat(registry._getStalePreFilterIds()).isEmpty();
+    }
+
+    @Test
+    @Issue("#4920")
+    void filterConfiguredWhileStaleIdIsMappedIsAppliedToLaterLookups() throws Exception {
+        registry.counter("counter");
+        configureCommonTagsWhileMappingCounter();
+
+        assertThat(registry.counter("counter").getId().getTags()).containsExactly(Tag.of("common", "tag"));
+    }
+
+    @Test
+    @Issue("#4920")
+    void filterConfiguredWhileNewIdIsMappedIsAppliedToLaterLookups() throws Exception {
+        configureCommonTagsWhileMappingCounter();
+
+        assertThat(registry.counter("counter").getId().getTags()).containsExactly(Tag.of("common", "tag"));
+    }
+
+    private void configureCommonTagsWhileMappingCounter() throws Exception {
+        CountDownLatch mapping = new CountDownLatch(1);
+        CountDownLatch configured = new CountDownLatch(1);
+        registry.config().meterFilter(new MeterFilter() {
+            @Override
+            public Meter.Id map(Meter.Id id) {
+                mapping.countDown();
+                try {
+                    assertThat(configured.await(10, TimeUnit.SECONDS)).isTrue();
+                }
+                catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                return id;
+            }
+        });
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Counter> lookup = executor.submit(() -> registry.counter("counter"));
+            assertThat(mapping.await(10, TimeUnit.SECONDS)).isTrue();
+            registry.config().commonTags("common", "tag");
+            configured.countDown();
+            lookup.get(10, TimeUnit.SECONDS);
+        }
+        finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test
