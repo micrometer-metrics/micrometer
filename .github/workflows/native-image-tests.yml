@@ -1,0 +1,40 @@
+name: Native Image Tests
+on:
+  push:
+    branches: [ 'main' ]
+  pull_request:
+    paths:
+      - 'micrometer-test-native-image/**'
+      - 'micrometer-core/src/main/**'
+      - 'micrometer-jakarta9/src/main/**'
+      - '.github/workflows/native-image-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-image-tests:
+    runs-on: ubuntu-latest
+    if: ${{ github.repository_owner == 'micrometer-metrics' }}
+    steps:
+      - name: "Check Out Code"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # 7.0.1
+      - name: Setup GraalVM
+        uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37 # v1.6.11
+        with:
+          java-version: 25
+          distribution: graalvm-community
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # 5.0.2
+        with:
+          validate-wrappers: true
+          develocity-access-key: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
+      - name: Native Image Tests
+        shell: bash
+        run: ./gradlew :micrometer-test-native-image:nativeTest
+      - name: Upload Build Reports
+        uses: ./.github/actions/upload-build-reports
+        if: ${{ failure() }}
