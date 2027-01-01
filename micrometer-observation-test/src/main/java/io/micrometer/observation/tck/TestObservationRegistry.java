@@ -90,6 +90,10 @@ public final class TestObservationRegistry
         return this.handler.contexts;
     }
 
+    Queue<InvalidObservationException> getInvalidObservations() {
+        return this.validator.getInvalidObservations();
+    }
+
     /**
      * Clears the stored {@link Observation.Context} and the state of the validator.
      * @since 1.11.0
