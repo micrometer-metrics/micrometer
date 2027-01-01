@@ -63,12 +63,22 @@ class Log4j2MetricsTest {
     }
 
     @Test
+    @Issue("#8414")
+    void log4j2LevelsAreFunctionCountersExportedAtZero() {
+        new Log4j2Metrics().bindTo(registry);
+
+        for (String level : new String[] { "fatal", "error", "warn", "info", "debug", "trace" }) {
+            assertThat(registry.get("log4j2.events").tags("level", level).functionCounter().count()).isEqualTo(0.0);
+        }
+    }
+
+    @Test
     void log4j2LevelMetrics() {
         // tag::setup[]
         new Log4j2Metrics().bindTo(registry);
         // end::setup[]
 
-        assertThat(registry.get("log4j2.events").counter().count()).isEqualTo(0.0);
+        assertThat(registry.get("log4j2.events").functionCounter().count()).isEqualTo(0.0);
 
         // tag::example[]
         Logger logger = LogManager.getLogger(Log4j2MetricsTest.class);
@@ -80,12 +90,12 @@ class Log4j2MetricsTest {
         logger.debug("debug"); // shouldn't record a metric as per log level config
         logger.trace("trace"); // shouldn't record a metric as per log level config
 
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get("log4j2.events").tags("level", "warn").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get("log4j2.events").tags("level", "fatal").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get("log4j2.events").tags("level", "debug").counter().count()).isEqualTo(0.0);
-        assertThat(registry.get("log4j2.events").tags("level", "trace").counter().count()).isEqualTo(0.0);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1.0);
+        assertThat(registry.get("log4j2.events").tags("level", "warn").functionCounter().count()).isEqualTo(1.0);
+        assertThat(registry.get("log4j2.events").tags("level", "fatal").functionCounter().count()).isEqualTo(1.0);
+        assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(1.0);
+        assertThat(registry.get("log4j2.events").tags("level", "debug").functionCounter().count()).isEqualTo(0.0);
+        assertThat(registry.get("log4j2.events").tags("level", "trace").functionCounter().count()).isEqualTo(0.0);
         // end::example[]
     }
 
@@ -101,10 +111,10 @@ class Log4j2MetricsTest {
 
         new Log4j2Metrics().bindTo(registry);
 
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(0);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(0);
 
         additivityDisabledLogger.info("Hello, world!");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1);
     }
 
     @Issue("#1466")
@@ -118,10 +128,10 @@ class Log4j2MetricsTest {
 
         new Log4j2Metrics().bindTo(registry);
 
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(0);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(0);
 
         logger.info("Hello, world!");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1);
     }
 
     @Test
@@ -131,7 +141,7 @@ class Log4j2MetricsTest {
         Logger logger = LogManager.getLogger(Log4j2MetricsTest.class);
         logger.isErrorEnabled();
 
-        assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(0.0);
+        assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(0.0);
     }
 
     @Test
@@ -163,9 +173,9 @@ class Log4j2MetricsTest {
 
         new Log4j2Metrics(emptyList(), loggerContext).bindTo(registry);
 
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(0);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(0);
         logger1.info("Hello, world!");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1);
     }
 
     @Issue("#2176")
@@ -179,12 +189,12 @@ class Log4j2MetricsTest {
 
         new Log4j2Metrics().bindTo(registry);
 
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(0);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(0);
         logger.info("Hello, world!");
         logger.info("Hello, world!");
         logger.info("Hello, world!");
         await().atMost(Duration.ofSeconds(1))
-            .until(() -> registry.get("log4j2.events").tags("level", "info").counter().count() == 3);
+            .until(() -> registry.get("log4j2.events").tags("level", "info").functionCounter().count() == 3);
     }
 
     // see https://github.com/micrometer-metrics/micrometer/pull/872
@@ -242,12 +252,12 @@ class Log4j2MetricsTest {
         Logger logger = LogManager.getLogger(Log4j2MetricsTest.class);
         Configurator.setLevel(logger, Level.INFO);
         logger.info("Hello, world!");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1);
 
         log4j2Metrics.bindTo(registry2);
         logger.info("Hello, world!");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(2);
-        assertThat(registry2.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(2);
+        assertThat(registry2.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1);
 
     }
 
@@ -269,23 +279,23 @@ class Log4j2MetricsTest {
         // verify root logger
         Logger logger = loggerContext.getLogger(Log4j2MetricsTest.class);
         logger.info("Hello, world!");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1);
 
         // verify other logger
         Logger logger2 = loggerContext.getLogger("com.test");
         logger2.info("Using other logger than root logger");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(2);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(2);
 
         log4j2Metrics.bindTo(registry2);
 
         logger.info("Hello, world!");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(3);
-        assertThat(registry2.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(3);
+        assertThat(registry2.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(1);
 
         logger2.info("Using other logger than root logger");
-        assertThat(registry.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(4);
+        assertThat(registry.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(4);
         // this final check does not pass as the log event is not properly counted
-        assertThat(registry2.get("log4j2.events").tags("level", "info").counter().count()).isEqualTo(2);
+        assertThat(registry2.get("log4j2.events").tags("level", "info").functionCounter().count()).isEqualTo(2);
     }
 
     @Issue("#5756")
@@ -299,7 +309,7 @@ class Log4j2MetricsTest {
             metrics.bindTo(registry);
 
             logger.error("first");
-            assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(1);
+            assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(1);
 
             // Should have added filter to configuration
             Filter oldFilter = oldConfiguration.getRootLogger().getFilter();
@@ -312,7 +322,7 @@ class Log4j2MetricsTest {
 
             // For this event to be counted, the metrics must be rebound
             logger.error("second");
-            assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(2);
+            assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(2);
 
             // Should have removed filter from old configuration, adding it to the new
             assertThat(oldConfiguration.getRootLogger().getFilter()).isNull();
@@ -329,7 +339,7 @@ class Log4j2MetricsTest {
         try (Log4j2Metrics metrics = new Log4j2Metrics(emptyList(), context)) {
             metrics.bindTo(registry);
             logger.error("first");
-            assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(1);
+            assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(1);
         }
 
         // This will reload the configuration to default
@@ -338,7 +348,7 @@ class Log4j2MetricsTest {
         // This event should not be counted as the metrics binder is already closed
         logger.error("second");
 
-        assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(1);
     }
 
     @Test
@@ -353,19 +363,19 @@ class Log4j2MetricsTest {
 
             logger.error("first");
 
-            assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(1);
+            assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(1);
 
             context.reconfigure();
 
             logger.error("second");
-            assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(2);
+            assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(2);
         }
 
         // no additional events should be counted now
         context.reconfigure();
 
         logger.error("third");
-        assertThat(registry.get("log4j2.events").tags("level", "error").counter().count()).isEqualTo(2);
+        assertThat(registry.get("log4j2.events").tags("level", "error").functionCounter().count()).isEqualTo(2);
     }
 
     @Issue("#5901")
@@ -391,7 +401,7 @@ class Log4j2MetricsTest {
         assertThat(addedLoggerConfig.getFilter()).isInstanceOf(Log4j2Metrics.MetricsFilter.class);
 
         logger.debug("test");
-        assertThat(registry.get("log4j2.events").tags("level", "debug").counter().count()).isEqualTo(1);
+        assertThat(registry.get("log4j2.events").tags("level", "debug").functionCounter().count()).isEqualTo(1);
 
         metrics.close();
 

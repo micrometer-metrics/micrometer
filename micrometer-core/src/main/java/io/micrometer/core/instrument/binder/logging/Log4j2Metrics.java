@@ -17,7 +17,7 @@ package io.micrometer.core.instrument.binder.logging;
 
 import io.micrometer.common.util.internal.logging.InternalLogger;
 import io.micrometer.common.util.internal.logging.InternalLoggerFactory;
-import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.binder.BaseUnits;
@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.LongAdder;
 
 import static java.util.Collections.emptyList;
 
@@ -178,55 +179,55 @@ public class Log4j2Metrics implements MeterBinder, AutoCloseable {
 
     static class MetricsFilter extends AbstractFilter {
 
-        private final Counter fatalCounter;
+        private final LongAdder fatalCount = new LongAdder();
 
-        private final Counter errorCounter;
+        private final LongAdder errorCount = new LongAdder();
 
-        private final Counter warnCounter;
+        private final LongAdder warnCount = new LongAdder();
 
-        private final Counter infoCounter;
+        private final LongAdder infoCount = new LongAdder();
 
-        private final Counter debugCounter;
+        private final LongAdder debugCount = new LongAdder();
 
-        private final Counter traceCounter;
+        private final LongAdder traceCount = new LongAdder();
 
         MetricsFilter(MeterRegistry registry, Iterable<Tag> tags) {
-            fatalCounter = Counter.builder(METER_NAME)
+            FunctionCounter.builder(METER_NAME, fatalCount, LongAdder::doubleValue)
                 .tags(tags)
                 .tags("level", "fatal")
                 .description(METER_DESCRIPTION)
                 .baseUnit(BaseUnits.EVENTS)
                 .register(registry);
 
-            errorCounter = Counter.builder(METER_NAME)
+            FunctionCounter.builder(METER_NAME, errorCount, LongAdder::doubleValue)
                 .tags(tags)
                 .tags("level", "error")
                 .description(METER_DESCRIPTION)
                 .baseUnit(BaseUnits.EVENTS)
                 .register(registry);
 
-            warnCounter = Counter.builder(METER_NAME)
+            FunctionCounter.builder(METER_NAME, warnCount, LongAdder::doubleValue)
                 .tags(tags)
                 .tags("level", "warn")
                 .description(METER_DESCRIPTION)
                 .baseUnit(BaseUnits.EVENTS)
                 .register(registry);
 
-            infoCounter = Counter.builder(METER_NAME)
+            FunctionCounter.builder(METER_NAME, infoCount, LongAdder::doubleValue)
                 .tags(tags)
                 .tags("level", "info")
                 .description(METER_DESCRIPTION)
                 .baseUnit(BaseUnits.EVENTS)
                 .register(registry);
 
-            debugCounter = Counter.builder(METER_NAME)
+            FunctionCounter.builder(METER_NAME, debugCount, LongAdder::doubleValue)
                 .tags(tags)
                 .tags("level", "debug")
                 .description(METER_DESCRIPTION)
                 .baseUnit(BaseUnits.EVENTS)
                 .register(registry);
 
-            traceCounter = Counter.builder(METER_NAME)
+            FunctionCounter.builder(METER_NAME, traceCount, LongAdder::doubleValue)
                 .tags(tags)
                 .tags("level", "trace")
                 .description(METER_DESCRIPTION)
@@ -243,22 +244,22 @@ public class Log4j2Metrics implements MeterBinder, AutoCloseable {
         private void incrementCounter(LogEvent event) {
             switch (event.getLevel().getStandardLevel()) {
                 case FATAL:
-                    fatalCounter.increment();
+                    fatalCount.increment();
                     break;
                 case ERROR:
-                    errorCounter.increment();
+                    errorCount.increment();
                     break;
                 case WARN:
-                    warnCounter.increment();
+                    warnCount.increment();
                     break;
                 case INFO:
-                    infoCounter.increment();
+                    infoCount.increment();
                     break;
                 case DEBUG:
-                    debugCounter.increment();
+                    debugCount.increment();
                     break;
                 case TRACE:
-                    traceCounter.increment();
+                    traceCount.increment();
                     break;
                 default:
                     break;
