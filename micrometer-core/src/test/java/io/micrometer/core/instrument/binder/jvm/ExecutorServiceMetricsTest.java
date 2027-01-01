@@ -279,14 +279,14 @@ class ExecutorServiceMetricsTest {
         callableTaskComplete.countDown();
         runnableTaskComplete.countDown();
 
-        pool.shutdown();
-        assertThat(pool.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
-
         assertThat(callableResult.get(1, TimeUnit.MINUTES)).isEqualTo(1);
         assertThat(runnableResult.get(1, TimeUnit.MINUTES)).isNull();
 
         assertThat(registry.get(expectedMetricPrefix + "executor").tags(userTags).timer().count()).isEqualTo(2L);
         assertThat(registry.get(expectedMetricPrefix + "executor.idle").tags(userTags).timer().count()).isEqualTo(0L);
+
+        pool.shutdown();
+        assertThat(pool.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
     }
 
     @DisplayName("ScheduledExecutorService repetitive tasks can be monitored with a default set of metrics")
@@ -327,11 +327,44 @@ class ExecutorServiceMetricsTest {
         assertThat(fixedRateInvocations.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(fixedDelayInvocations.await(5, TimeUnit.SECONDS)).isTrue();
 
+        await().untilAsserted(() -> assertThat(
+                registry.get(expectedMetricPrefix + "executor").tags(userTags).timer().count()).isEqualTo(6L));
+        assertThat(registry.get(expectedMetricPrefix + "executor.idle").tags(userTags).timer().count()).isEqualTo(0L);
+
+        pool.shutdown();
+        assertThat(pool.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @DisplayName("ExecutorService timers are removed from the registry on shutdown")
+    @Test
+    @Issue("#8385")
+    void executorServiceTimersAreRemovedOnShutdown() throws Exception {
+        ExecutorService pool = ExecutorServiceMetrics.monitor(registry, Executors.newFixedThreadPool(1), "exec",
+                userTags);
+        pool.submit(() -> {
+        }).get(1, TimeUnit.SECONDS);
+        assertThat(registry.getMeters()).isNotEmpty();
+
         pool.shutdown();
         assertThat(pool.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
 
-        assertThat(registry.get(expectedMetricPrefix + "executor").tags(userTags).timer().count()).isEqualTo(6L);
-        assertThat(registry.get(expectedMetricPrefix + "executor.idle").tags(userTags).timer().count()).isEqualTo(0L);
+        assertThat(registry.getMeters()).isEmpty();
+    }
+
+    @DisplayName("ScheduledExecutorService timers and counters are removed from the registry on shutdown")
+    @Test
+    @Issue("#8385")
+    void scheduledExecutorServiceMetersAreRemovedOnShutdown() throws Exception {
+        ScheduledExecutorService pool = ExecutorServiceMetrics.monitor(registry, Executors.newScheduledThreadPool(1),
+                "exec", userTags);
+        pool.schedule(() -> {
+        }, 0, TimeUnit.MILLISECONDS).get(1, TimeUnit.SECONDS);
+        assertThat(registry.getMeters()).isNotEmpty();
+
+        pool.shutdown();
+        assertThat(pool.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(registry.getMeters()).isEmpty();
     }
 
     @Test

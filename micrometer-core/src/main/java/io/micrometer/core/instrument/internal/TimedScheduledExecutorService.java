@@ -67,18 +67,24 @@ public class TimedScheduledExecutorService implements ScheduledExecutorService {
 
     @Override
     public void shutdown() {
-        for (Meter.Id id : registeredMeterIds) {
-            registry.remove(id);
-        }
+        removeRegisteredMeters();
         delegate.shutdown();
     }
 
     @Override
     public List<Runnable> shutdownNow() {
+        removeRegisteredMeters();
+        return delegate.shutdownNow();
+    }
+
+    private void removeRegisteredMeters() {
         for (Meter.Id id : registeredMeterIds) {
             registry.remove(id);
         }
-        return delegate.shutdownNow();
+        registry.remove(executionTimer.getId());
+        registry.remove(idleTimer.getId());
+        registry.remove(scheduledOnce.getId());
+        registry.remove(scheduledRepetitively.getId());
     }
 
     @Override
