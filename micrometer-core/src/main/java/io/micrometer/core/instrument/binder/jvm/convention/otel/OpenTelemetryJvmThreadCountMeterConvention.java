@@ -42,4 +42,9 @@ public class OpenTelemetryJvmThreadCountMeterConvention implements JvmThreadCoun
         return Tags.of("jvm.thread.state", state.name().toLowerCase(Locale.ROOT));
     }
 
+    @Override
+    public String getDaemonTagKey() {
+        return "jvm.thread.daemon";
+    }
+
 }

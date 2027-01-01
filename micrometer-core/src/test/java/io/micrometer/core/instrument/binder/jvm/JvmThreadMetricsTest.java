@@ -22,7 +22,10 @@ import io.micrometer.core.instrument.binder.jvm.convention.JvmThreadCountMeterCo
 import io.micrometer.core.instrument.binder.jvm.convention.otel.OpenTelemetryJvmThreadMeterConventions;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 
+import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.util.concurrent.TimeUnit;
@@ -68,7 +71,7 @@ class JvmThreadMetricsTest {
         ThreadInfo threadInfo = mock(ThreadInfo.class);
         when(threadInfo.getThreadState()).thenReturn(Thread.State.RUNNABLE);
         when(threadBean.getThreadInfo(threadIds)).thenReturn(new ThreadInfo[] { threadInfo, null });
-        assertThat(JvmThreadMetrics.getThreadStateCount(threadBean, Thread.State.RUNNABLE)).isEqualTo(1);
+        assertThat(JvmThreadMetrics.getThreadStateCount(threadBean, Thread.State.RUNNABLE, null)).isEqualTo(1);
     }
 
     @Test
@@ -87,6 +90,8 @@ class JvmThreadMetricsTest {
     void builderDefaults() {
         JvmThreadMetrics.builder().build().bindTo(registry);
 
+        assertThat(registry.get("jvm.threads.states").gauges()).hasSize(Thread.State.values().length);
+
         assertThat(registry.get("jvm.threads.live").gauge().value()).isPositive();
         assertThat(registry.get("jvm.threads.daemon").gauge().value()).isPositive();
         assertThat(registry.get("jvm.threads.peak").gauge().value()).isPositive();
@@ -100,7 +105,36 @@ class JvmThreadMetricsTest {
         assertThat(registry.get("jvm.threads.live").gauge().value()).isPositive();
         assertThat(registry.get("jvm.threads.daemon").gauge().value()).isPositive();
         assertThat(registry.get("jvm.threads.peak").gauge().value()).isPositive();
-        assertThat(registry.get("jvm.thread.count").tag("jvm.thread.state", "runnable").gauge().value()).isPositive();
+        assertThat(registry.get("jvm.thread.count").tag("jvm.thread.state", "runnable").gauges())
+            .anySatisfy(gauge -> assertThat(gauge.value()).isPositive());
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_9)
+    void openTelemetrySplitsThreadStatesByDaemonStatus() {
+        JvmThreadMetrics.builder()
+            .openTelemetryConventions()
+            .extraTags(Tags.of("extra", "tag"))
+            .build()
+            .bindTo(registry);
+
+        assertThat(registry.get("jvm.thread.count").tag("extra", "tag").tag("jvm.thread.state", "runnable").gauges())
+            .extracting(gauge -> gauge.getId().getTag("jvm.thread.daemon"))
+            .containsExactlyInAnyOrder("true", "false");
+    }
+
+    @Test
+    @EnabledForJreRange(min = JRE.JAVA_9)
+    void countsOnlyMatchingThreadsAndSkipsTerminatedThreads() {
+        Thread current = Thread.currentThread();
+        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(current.getId());
+        ThreadMXBean bean = mock(ThreadMXBean.class);
+        long[] ids = { info.getThreadId(), 0L };
+        when(bean.getAllThreadIds()).thenReturn(ids);
+        when(bean.getThreadInfo(ids)).thenReturn(new ThreadInfo[] { info, null });
+
+        assertThat(JvmThreadMetrics.getThreadStateCount(bean, info.getThreadState(), current.isDaemon())).isOne();
+        assertThat(JvmThreadMetrics.getThreadStateCount(bean, info.getThreadState(), !current.isDaemon())).isZero();
     }
 
     @Test
