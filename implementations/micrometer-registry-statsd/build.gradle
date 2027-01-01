@@ -55,6 +55,14 @@ def shadowJar = tasks.named('shadowJar', ShadowJar) {
     // see gh-5953
     exclude("META-INF/maven/**")
     exclude("META-INF/io.netty.versions.properties")
+    // Newer Reactor releases ship per-Java-version OSGi manifests that describe the
+    // un-relocated reactor.* packages; they are meaningless once shaded.
+    exclude("META-INF/versions/*/OSGI-INF/**")
+    // reactor-core and reactor-netty-core each ship the same Apache 2.0 text
+    // as Micrometer's own LICENSE; keep a single copy.
+    filesMatching('META-INF/LICENSE') {
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
     relocate 'reactor', 'io.micrometer.shaded.reactor'
     relocate 'org.reactivestreams', 'io.micrometer.shaded.org.reactorstreams'
     relocate 'io.netty', 'io.micrometer.shaded.io.netty'
