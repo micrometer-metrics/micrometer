@@ -36,6 +36,7 @@ import static io.micrometer.core.instrument.config.validate.PropertyValidator.*;
  * @author Tommy Ludwig
  * @author Lenin Jaganathan
  * @author Jonatan Ivanov
+ * @author Taeik Lim
  * @since 1.9.0
  */
 public interface OtlpConfig extends PushRegistryConfig {
@@ -131,6 +132,33 @@ public interface OtlpConfig extends PushRegistryConfig {
         }
 
         return resourceAttributes;
+    }
+
+    /**
+     * Keys of resource attributes to remove from the Resource before publishing,
+     * equivalent to {@code otel.resource.disabled.keys} of the OpenTelemetry Java SDK.
+     * <p>
+     * By default, keys will load using the {@link #get(String)} method from a
+     * comma-separated list in the format {@code key1,key2}, or from the
+     * {@code OTEL_RESOURCE_DISABLED_KEYS} environment variable if {@link #get(String)}
+     * does not return a value.
+     * @return keys of resource attributes to remove
+     * @since 1.19.0
+     * @see <a href=
+     * "https://opentelemetry.io/docs/languages/java/configuration/#properties-resource">OpenTelemetry
+     * Java SDK resource configuration</a>
+     */
+    default Set<String> resourceDisabledKeys() {
+        String disabledKeysConfig = getString(this, "resourceDisabledKeys")
+            .orElse(System.getenv("OTEL_RESOURCE_DISABLED_KEYS"));
+        if (disabledKeysConfig == null) {
+            return Collections.emptySet();
+        }
+
+        return Arrays.stream(disabledKeysConfig.split(","))
+            .map(String::trim)
+            .filter(key -> !key.isEmpty())
+            .collect(Collectors.collectingAndThen(Collectors.toSet(), Collections::unmodifiableSet));
     }
 
     /**
@@ -351,6 +379,7 @@ public interface OtlpConfig extends PushRegistryConfig {
     default Validated<?> validate() {
         return checkAll(this, c -> PushRegistryConfig.validate(c), checkRequired("url", OtlpConfig::url),
                 check("resourceAttributes", OtlpConfig::resourceAttributes),
+                check("resourceDisabledKeys", OtlpConfig::resourceDisabledKeys),
                 check("baseTimeUnit", OtlpConfig::baseTimeUnit),
                 check("aggregationTemporality", OtlpConfig::aggregationTemporality),
                 check("compressionMode", OtlpConfig::compressionMode),

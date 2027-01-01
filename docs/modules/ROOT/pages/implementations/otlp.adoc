@@ -68,6 +68,9 @@ management:
 
 If this config is empty, resource attributes are loaded from the `OTEL_RESOURCE_ATTRIBUTES` environment variable. You can override `service.name` by setting the `OTEL_SERVICE_NAME` environment variable, and this takes precedence over other configs.
 
+[start=8]
+. `resourceDisabledKeys` - Keys of resource attributes to remove from the Resource before publishing, equivalent to https://opentelemetry.io/docs/languages/java/configuration/#properties-resource[`otel.resource.disabled.keys`, window=_blank] of the OpenTelemetry Java SDK. If this config is empty, keys are loaded from the `OTEL_RESOURCE_DISABLED_KEYS` environment variable. Defaults to no keys.
+
 == Customize metrics sender
 
 The `OtlpMeterRegistry` has an `OtlpMetricsSender` abstraction for sending batches of metrics in OTLP protobuf format.

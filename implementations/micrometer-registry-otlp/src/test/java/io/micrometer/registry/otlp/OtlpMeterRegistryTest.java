@@ -46,6 +46,7 @@ import static uk.org.webcompere.systemstubs.SystemStubs.withEnvironmentVariables
  * @author Tommy Ludwig
  * @author Johnny Lim
  * @author Jonatan Ivanov
+ * @author Taeik Lim
  */
 abstract class OtlpMeterRegistryTest {
 
@@ -132,6 +133,29 @@ abstract class OtlpMeterRegistryTest {
 
         assertThat(registry.getResource().getAttributes().get(AttributeKey.stringKey("telemetry.sdk.language")))
             .isEqualTo("java");
+    }
+
+    @Test
+    void resourceDisabledKeysAreRemoved() {
+        registry = new OtlpMeterRegistry(new OtlpConfig() {
+            @Override
+            public @Nullable String get(String key) {
+                return null;
+            }
+
+            @Override
+            public Map<String, String> resourceAttributes() {
+                return Map.of("key1", "value1", "key2", "value2", "key3", "value3");
+            }
+
+            @Override
+            public Set<String> resourceDisabledKeys() {
+                return Set.of("key2", "key3");
+            }
+        }, Clock.SYSTEM);
+
+        assertThat(registry.getResource().getAttributes().asMap()).containsKey(AttributeKey.stringKey("key1"))
+            .doesNotContainKeys(AttributeKey.stringKey("key2"), AttributeKey.stringKey("key3"));
     }
 
     @Test
