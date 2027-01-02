@@ -17,7 +17,6 @@ package io.micrometer.observation;
 
 import org.jspecify.annotations.Nullable;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -185,7 +184,9 @@ public interface ObservationRegistry {
         @SuppressWarnings("unchecked")
         <T extends Observation.Context> ObservationConvention<T> getObservationConvention(T context,
                 ObservationConvention<T> defaultConvention) {
-            for (ObservationConvention<?> convention : this.observationConventions) {
+            int size = this.observationConventions.size();
+            for (int i = 0; i < size; i++) {
+                ObservationConvention<?> convention = this.observationConventions.get(i);
                 if (convention.supportsContext(context)) {
                     return (ObservationConvention<T>) convention;
                 }
@@ -201,8 +202,9 @@ public interface ObservationRegistry {
          * @return {@code true} when observation is enabled
          */
         boolean isObservationEnabled(@Nullable String name, Observation.@Nullable Context context) {
-            for (ObservationPredicate predicate : this.observationPredicates) {
-                if (!predicate.test(name, context)) {
+            int size = this.observationPredicates.size();
+            for (int i = 0; i < size; i++) {
+                if (!this.observationPredicates.get(i).test(name, context)) {
                     return false;
                 }
             }
@@ -210,15 +212,15 @@ public interface ObservationRegistry {
         }
 
         // package-private for minimal visibility
-        Collection<ObservationHandler<?>> getObservationHandlers() {
+        List<ObservationHandler<?>> getObservationHandlers() {
             return observationHandlers;
         }
 
-        Collection<ObservationFilter> getObservationFilters() {
+        List<ObservationFilter> getObservationFilters() {
             return observationFilters;
         }
 
-        Collection<ObservationConvention<?>> getObservationConventions() {
+        List<ObservationConvention<?>> getObservationConventions() {
             return observationConventions;
         }
 
