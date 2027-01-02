@@ -19,6 +19,8 @@ import io.micrometer.common.util.StringUtils;
 import io.micrometer.core.annotation.Incubating;
 import org.jspecify.annotations.Nullable;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
@@ -56,16 +58,16 @@ public enum DurationValidator {
                 return Validated.invalid(property, value, "must have a valid duration unit", InvalidReason.MALFORMED);
             }
 
-            int e = 0;
-            Double amount = Double.valueOf(matcher.group(1));
-            while (e < 18 && Math.abs(amount - amount.longValue()) > 1e-10) {
-                amount *= 10;
-                e++;
-            }
-            long multipliedResult = amount.longValue();
-            long multipliedFactor = (long) Math.pow(10, e);
-            return validateChronoUnit(property, value, unit)
-                .map(cu -> Duration.of(multipliedResult, cu).dividedBy(multipliedFactor));
+            BigDecimal amount = new BigDecimal(matcher.group(1));
+            return validateChronoUnit(property, value, unit).flatMap(cu -> {
+                try {
+                    return Validated.valid(property, toDuration(amount, cu));
+                }
+                catch (ArithmeticException ex) {
+                    return Validated.invalid(property, value, "must be a valid duration",
+                            InvalidReason.MALFORMED, ex);
+                }
+            });
         }
     },
 
@@ -81,6 +83,13 @@ public enum DurationValidator {
             }
         }
     };
+
+    private static Duration toDuration(BigDecimal amount, ChronoUnit unit) {
+        BigDecimal nanos = amount.multiply(BigDecimal.valueOf(Duration.of(1, unit).toNanos()));
+        BigInteger[] secondsAndNanos = nanos.toBigInteger()
+            .divideAndRemainder(BigInteger.valueOf(1_000_000_000L));
+        return Duration.ofSeconds(secondsAndNanos[0].longValueExact(), secondsAndNanos[1].longValue());
+    }
 
     protected final List<Pattern> patterns;
 
