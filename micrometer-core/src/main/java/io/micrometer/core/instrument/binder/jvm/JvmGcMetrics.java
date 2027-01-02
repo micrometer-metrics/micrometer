@@ -89,19 +89,14 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
 
     private final List<Runnable> notificationListenerCleanUpRunnables = new CopyOnWriteArrayList<>();
 
-    @SuppressWarnings("NullAway.Init")
-    private Counter allocatedBytes;
+    // The data sizes are JVM-wide, so every registry this binder is bound to gauges the
+    // same state. The binder holds it, which keeps it alive for the gauges, which only
+    // reference it weakly, for as long as the binder is: replacing it on a later
+    // bindTo would leave the gauges of the earlier registries to read NaN once it was
+    // collected.
+    private final AtomicLong liveDataSize = new AtomicLong();
 
-    private @Nullable Counter promotedBytes;
-
-    @SuppressWarnings("NullAway.Init")
-    private AtomicLong allocationPoolSizeAfter;
-
-    @SuppressWarnings("NullAway.Init")
-    private AtomicLong liveDataSize;
-
-    @SuppressWarnings("NullAway.Init")
-    private AtomicLong maxDataSize;
+    private final AtomicLong maxDataSize = new AtomicLong();
 
     public JvmGcMetrics() {
         this(emptyList());
@@ -121,8 +116,11 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
     }
 
     @SuppressWarnings("NullAway.Init")
-    // VisibleForTesting
+    // VisibleForTesting: the listener of the latest binding
     GcMetricsNotificationListener gcNotificationListener;
+
+    // VisibleForTesting: the listener of every binding, in the order of the bindings
+    final List<GcMetricsNotificationListener> gcNotificationListeners = new CopyOnWriteArrayList<>();
 
     @Override
     public void bindTo(MeterRegistry registry) {
@@ -130,20 +128,16 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
             return;
         }
 
-        gcNotificationListener = new GcMetricsNotificationListener(registry);
-
         double maxLongLivedPoolBytes = getLongLivedHeapPools()
             .mapToDouble(mem -> getUsageValue(mem, MemoryUsage::getMax))
             .sum();
 
-        maxDataSize = new AtomicLong((long) maxLongLivedPoolBytes);
+        maxDataSize.set((long) maxLongLivedPoolBytes);
         Gauge.builder("jvm.gc.max.data.size", maxDataSize, AtomicLong::get)
             .tags(tags)
             .description("Max size of long-lived heap memory pool")
             .baseUnit(BaseUnits.BYTES)
             .register(registry);
-
-        liveDataSize = new AtomicLong();
 
         Gauge.builder("jvm.gc.live.data.size", liveDataSize, AtomicLong::get)
             .tags(tags)
@@ -151,21 +145,11 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
             .baseUnit(BaseUnits.BYTES)
             .register(registry);
 
-        allocatedBytes = Counter.builder("jvm.gc.memory.allocated")
-            .tags(tags)
-            .baseUnit(BaseUnits.BYTES)
-            .description(
-                    "Incremented for an increase in the size of the (young) heap memory pool after one GC to before the next")
-            .register(registry);
-
-        promotedBytes = isGenerationalGc ? Counter.builder("jvm.gc.memory.promoted")
-            .tags(tags)
-            .baseUnit(BaseUnits.BYTES)
-            .description(
-                    "Count of positive increases in the size of the old generation memory pool before GC to after GC")
-            .register(registry) : null;
-
-        allocationPoolSizeAfter = new AtomicLong(0L);
+        // Each binding gets its own listener: it counts in its own registry, and keeps
+        // its own allocation pool state, so no binding counts a delta for another.
+        GcMetricsNotificationListener listener = new GcMetricsNotificationListener(registry);
+        gcNotificationListener = listener;
+        gcNotificationListeners.add(listener);
 
         MemoryMXBean memoryMXBean = ManagementFactory.getMemoryMXBean();
         try {
@@ -195,11 +179,12 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
                 continue;
             }
             NotificationEmitter notificationEmitter = (NotificationEmitter) gcBean;
-            notificationEmitter.addNotificationListener(gcNotificationListener, notification -> notification.getType()
+            notificationEmitter.addNotificationListener(listener, notification -> notification.getType()
                 .equals(GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION), null);
+            // Remove this binding's listener, not whichever one the field holds by then.
             notificationListenerCleanUpRunnables.add(() -> {
                 try {
-                    notificationEmitter.removeNotificationListener(gcNotificationListener);
+                    notificationEmitter.removeNotificationListener(listener);
                 }
                 catch (ListenerNotFoundException ignore) {
                     // best effort listener removal
@@ -212,8 +197,26 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
 
         private final MeterRegistry registry;
 
+        private final Counter allocatedBytes;
+
+        private final @Nullable Counter promotedBytes;
+
+        private final AtomicLong allocationPoolSizeAfter = new AtomicLong(0L);
+
         GcMetricsNotificationListener(MeterRegistry registry) {
             this.registry = registry;
+            this.allocatedBytes = Counter.builder("jvm.gc.memory.allocated")
+                .tags(tags)
+                .baseUnit(BaseUnits.BYTES)
+                .description(
+                        "Incremented for an increase in the size of the (young) heap memory pool after one GC to before the next")
+                .register(registry);
+            this.promotedBytes = isGenerationalGc ? Counter.builder("jvm.gc.memory.promoted")
+                .tags(tags)
+                .baseUnit(BaseUnits.BYTES)
+                .description(
+                        "Count of positive increases in the size of the old generation memory pool before GC to after GC")
+                .register(registry) : null;
         }
 
         @Override
@@ -382,7 +385,13 @@ public class JvmGcMetrics implements MeterBinder, AutoCloseable {
 
     @Override
     public void close() {
-        notificationListenerCleanUpRunnables.forEach(Runnable::run);
+        // Forget each binding's cleanup once it ran, so a closed binder no longer keeps
+        // the listeners, and the registries they record into, reachable. A binding that
+        // is added concurrently keeps its own cleanup for a later close.
+        List<Runnable> cleanUps = new ArrayList<>(notificationListenerCleanUpRunnables);
+        cleanUps.forEach(Runnable::run);
+        notificationListenerCleanUpRunnables.removeAll(cleanUps);
+        gcNotificationListeners.clear();
     }
 
     /**
